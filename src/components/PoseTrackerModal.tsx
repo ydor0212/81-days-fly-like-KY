@@ -3,6 +3,7 @@ import { X, Camera, SwitchCamera, Play, Square } from "lucide-react";
 
 import { MonotonicClock, createPoseEngine, type PoseEngine } from "../pose/pose-landmarker";
 import { drawSkeleton } from "../pose/draw-skeleton";
+import { cameraUnavailableReason, isIOS } from "../pose/platform";
 
 type Status = "idle" | "starting" | "running" | "error";
 type Facing = "environment" | "user";
@@ -99,6 +100,12 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
     async (nextFacing: Facing) => {
       setStatus("starting");
       setError("");
+      const unavailable = cameraUnavailableReason();
+      if (unavailable) {
+        setStatus("error");
+        setError(unavailable);
+        return;
+      }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
@@ -110,7 +117,15 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
           throw new Error("video element missing");
         }
         video.srcObject = stream;
-        await video.play();
+        try {
+          await video.play();
+        } catch (playError) {
+          // iOS Safari can reject the first play() even for muted inline video; one retry after
+          // the stream is attached is enough in practice.
+          await new Promise((resolve) => setTimeout(resolve, 120));
+          await video.play();
+          console.warn("[pose] video.play() retried", playError);
+        }
 
         const engine = await createPoseEngine();
         engineRef.current = engine;
@@ -132,6 +147,17 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
   const start = useCallback(() => startWith(facing), [facing, startWith]);
 
   useEffect(() => release, [release]);
+
+  // iOS Safari honours playsinline only when it is present before the stream is attached.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) {
+      return;
+    }
+    video.setAttribute("playsinline", "true");
+    video.setAttribute("webkit-playsinline", "true");
+    video.disablePictureInPicture = true;
+  }, []);
 
   const switchCamera = useCallback(() => {
     const next: Facing = facing === "environment" ? "user" : "environment";
@@ -169,18 +195,20 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
         </button>
       </div>
 
-      <div className="relative flex-1 overflow-hidden">
+      <div className="relative flex-1 overflow-hidden" style={{ touchAction: "none" }}>
         <video
           ref={videoRef}
-          className="absolute inset-0 h-full w-full object-contain"
+          className="pointer-events-none absolute inset-0 h-full w-full object-contain"
           style={{ transform: mirrorStyle }}
           playsInline
           muted
           autoPlay
+          controls={false}
+          disablePictureInPicture
         />
         <canvas
           ref={canvasRef}
-          className="absolute inset-0 h-full w-full object-contain"
+          className="pointer-events-none absolute inset-0 h-full w-full object-contain"
           style={{ transform: mirrorStyle }}
         />
 
@@ -189,9 +217,14 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
         </div>
 
         {status === "idle" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/60">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/60 px-6 text-center">
             <Camera size={40} className="text-cyan-300" />
             <p className="text-sm text-slate-300">点击开始后将请求相机权限</p>
+            {isIOS() && (
+              <p className="text-xs text-slate-400">
+                iPhone 需在 App 内或 https 页面打开；Safari 首次会请求“相机”权限，允许后请稍候模型加载。
+              </p>
+            )}
           </div>
         )}
 
@@ -216,7 +249,7 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
           <button
             type="button"
             onClick={start}
-            className="flex items-center gap-2 rounded-full bg-cyan-500 px-6 py-3 font-semibold text-black"
+            className="flex min-h-[48px] items-center gap-2 rounded-full bg-cyan-500 px-6 py-3 font-semibold text-black"
           >
             <Play size={18} /> 开始
           </button>
@@ -224,7 +257,7 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
           <button
             type="button"
             onClick={stop}
-            className="flex items-center gap-2 rounded-full bg-rose-500 px-6 py-3 font-semibold text-white"
+            className="flex min-h-[48px] items-center gap-2 rounded-full bg-rose-500 px-6 py-3 font-semibold text-white"
           >
             <Square size={18} /> 停止
           </button>
@@ -232,7 +265,7 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
         <button
           type="button"
           onClick={switchCamera}
-          className="flex items-center gap-2 rounded-full bg-white/10 px-5 py-3 text-sm"
+          className="flex min-h-[48px] items-center gap-2 rounded-full bg-white/10 px-5 py-3 text-sm"
         >
           <SwitchCamera size={18} /> {mirrored ? "前置" : "后置"}
         </button>
