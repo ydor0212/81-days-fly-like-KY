@@ -28,16 +28,16 @@ jobs:
 
     steps:
       - name: 1. 检出项目代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 2. 设置 Node.js 环境
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           # @capacitor/cli@9.1.1 declares engines.node >=24.0.0
           node-version: '24'
 
       - name: 3. 缓存 MediaPipe 模型（按 SHA-256 键）
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: public/mediapipe/models
           key: mediapipe-model-4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad
@@ -65,7 +65,7 @@ jobs:
         run: npx cap add android
 
       - name: 9. 设置 Java 环境 (Capacitor Android 需要 Java 21)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'zulu'
           java-version: '21'
@@ -99,7 +99,7 @@ jobs:
           ./gradlew assembleDebug --no-daemon
 
       - name: 12. 上传 APK 为构建产物 (仅 Artifact)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: app-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
@@ -107,8 +107,9 @@ jobs:
 
       - name: 13. 仅在 Release 事件时附带 APK
         if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: android/app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
