@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Pose tracking (generated locally / in CI, never committed)
+public/mediapipe/
+android/
+package-lock.json
