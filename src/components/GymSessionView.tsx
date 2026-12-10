@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -33,6 +33,8 @@ import {
   estimateComposite1Rm,
   resolveCustomizedGymSession,
 } from '../utils/performanceModel';
+
+const PoseTrackerModal = lazy(() => import('./PoseTrackerModal'));
 
 export interface WorkoutFeedbackPayload {
   est1RmKg: number | null;
@@ -97,6 +99,7 @@ export function GymSessionView({
   const [keptRir, setKeptRir] = useState<boolean>(true);
   const [velocityCrisp, setVelocityCrisp] = useState<boolean>(true);
   const [notes, setNotes] = useState<string>('');
+  const [poseTarget, setPoseTarget] = useState<{ name: string; reps: number } | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Quick inline custom exercise adder inside session runner
@@ -607,6 +610,20 @@ export function GymSessionView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPoseTarget({
+                            name: drill.name[profile.language],
+                            reps: Number(drill.reps) || 0,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-cyan-300 text-cyan-700 bg-cyan-50 hover:bg-cyan-100"
+                        title="打开 AI 姿态追踪"
+                      >
+                        <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{isZh ? 'AI 追踪' : 'AI Track'}</span>
+                      </button>
                       <label className="flex items-center gap-1.5 text-xs font-mono text-slate-600">
                         <span>{isZh ? '负重' : 'Load'}</span>
                         <input
@@ -949,6 +966,16 @@ export function GymSessionView({
           </div>
         </div>
       </section>
+
+      {poseTarget && (
+        <Suspense fallback={null}>
+          <PoseTrackerModal
+            drillName={poseTarget.name}
+            targetReps={poseTarget.reps}
+            onClose={() => setPoseTarget(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

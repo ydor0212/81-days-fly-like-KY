@@ -1,50 +1,98 @@
 name: Build Android APK
 
+# Manual runs are for personal-fork testing only: they publish an artifact, never a release.
 on:
   release:
-    types: [published] # 只有当你发布 New Release 时才会触发打包
+    types: [published]
+  workflow_dispatch:
 
 jobs:
   build-android:
     runs-on: ubuntu-latest
     permissions:
-      contents: write # 赋予机器人上传文件到 Release 的权限
+      contents: write # 只有 release 事件才需要写权限
 
     steps:
-      - name: 1. 检出你的项目代码
+      - name: 1. 检出项目代码
         uses: actions/checkout@v4
 
       - name: 2. 设置 Node.js 环境
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # @capacitor/cli@9.1.1 declares engines.node >=24.0.0
+          node-version: '24'
 
-      - name: 3. 安装依赖并打包你的网页
-        run: |
-          npm install
-          npm run build
+      - name: 3. 缓存 MediaPipe 模型（按 SHA-256 键）
+        uses: actions/cache@v4
+        with:
+          path: public/mediapipe/models
+          key: mediapipe-model-4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad
 
-      - name: 4. 安装 Capacitor (网页转 App 的核心工具)
+      - name: 4. 安装依赖并同步离线姿态资产
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-audit --no-fund
+          npm run pose:sync-assets
+
+      - name: 5. 打包网页
+        run: npm run build
+
+      - name: 6. 校验构建产物内含 MediaPipe 资源
+        run: |
+          test -f dist/mediapipe/models/pose_landmarker_full.task
+          ls dist/mediapipe/wasm | head -20
+
+      - name: 7. 安装 Capacitor (锁精确版本)
+        run: |
+          npm install --no-save --no-audit --no-fund \
+            @capacitor/core@9.1.1 @capacitor/cli@9.1.1 @capacitor/android@9.1.1
           npx cap init Rimline com.rimline.app --web-dir dist
 
-      - name: 5. 生成 Android 平台工程
+      - name: 8. 生成 Android 平台工程
         run: npx cap add android
 
-      - name: 6. 设置 Java 环境 (安卓编译必备)
+      - name: 9. 设置 Java 环境 (Capacitor Android 需要 Java 21)
         uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
-          java-version: '17'
+          java-version: '21'
 
-      - name: 7. 编译 Android 内测安装包 (Debug APK)
+      - name: 10. 注入相机权限并断言
+        run: |
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          text = p.read_text(encoding="utf-8")
+          perms = (
+              '    <uses-permission android:name="android.permission.CAMERA" />\n'
+              '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
+              '    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />\n'
+          )
+          if "android.permission.CAMERA" not in text:
+              text = text.replace("<application", perms + "    <application", 1)
+              p.write_text(text, encoding="utf-8")
+              print("injected CAMERA permission")
+          else:
+              print("CAMERA permission already present")
+          PY
+          grep -q "android.permission.CAMERA" "$MANIFEST" || (echo "CAMERA permission missing" && exit 1)
+          echo "manifest permission check passed"
+
+      - name: 11. 编译 Android Debug APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
 
-      - name: 8. 将打包好的 APK 传回当前的 Release 页面
+      - name: 12. 上传 APK 为构建产物 (仅 Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+
+      - name: 13. 仅在 Release 事件时附带 APK
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
           files: android/app/build/outputs/apk/debug/app-debug.apk
