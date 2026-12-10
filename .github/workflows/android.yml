@@ -2,8 +2,7 @@ name: Build Android APK
 
 # Manual runs are for personal-fork testing only: they publish an artifact, never a release.
 # NOTE: `workflow_dispatch` only appears once this file is on the repository's DEFAULT branch.
-# The fork keeps `main` untouched (task rule), so a scoped `push` trigger is used instead:
-# pushing the pose branch (only when these paths change) starts the smoke build automatically.
+# The fork keeps `main` untouched (task rule), so a scoped `push` trigger is used instead.
 on:
   release:
     types: [published]
@@ -20,11 +19,14 @@ on:
       - 'package.json'
       - 'tsconfig.json'
 
+# Least privilege: the build job only needs to read the repository. Publishing a release
+# asset runs in its own job that requests `contents: write` and only on release events.
+permissions:
+  contents: read
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # 只有 release 事件才需要写权限
 
     steps:
       - name: 1. 检出项目代码
@@ -53,7 +55,9 @@ jobs:
       - name: 6. 校验构建产物内含 MediaPipe 资源
         run: |
           test -f dist/mediapipe/models/pose_landmarker_full.task
-          ls dist/mediapipe/wasm | head -20
+          test -f dist/mediapipe/assets-manifest.json
+          test -f dist/mediapipe/wasm/vision_wasm_internal.wasm
+          ls dist/mediapipe/wasm
 
       - name: 7. 安装 Capacitor (锁精确版本)
         run: |
@@ -70,13 +74,15 @@ jobs:
           distribution: 'zulu'
           java-version: '21'
 
-      - name: 10. 注入相机权限并断言
+      - name: 10. 注入相机权限与最小权限加固，并断言
         run: |
-          MANIFEST=android/app/src/main/AndroidManifest.xml
           python3 - <<'PY'
+          import re
           from pathlib import Path
+
           p = Path("android/app/src/main/AndroidManifest.xml")
           text = p.read_text(encoding="utf-8")
+
           perms = (
               '    <uses-permission android:name="android.permission.CAMERA" />\n'
               '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
@@ -84,12 +90,27 @@ jobs:
           )
           if "android.permission.CAMERA" not in text:
               text = text.replace("<application", perms + "    <application", 1)
-              p.write_text(text, encoding="utf-8")
-              print("injected CAMERA permission")
-          else:
-              print("CAMERA permission already present")
+
+
+          def ensure_attr(source: str, name: str, value: str) -> str:
+              if name in source:
+                  return source
+              return re.sub(r"<application\b", f'<application\n        {name}="{value}"', source, count=1)
+
+
+          text = ensure_attr(text, "android:allowBackup", "false")
+          text = ensure_attr(text, "android:usesCleartextTraffic", "false")
+          p.write_text(text, encoding="utf-8")
+          print("manifest hardened")
           PY
+          MANIFEST=android/app/src/main/AndroidManifest.xml
           grep -q "android.permission.CAMERA" "$MANIFEST" || (echo "CAMERA permission missing" && exit 1)
+          grep -q 'android:allowBackup="false"' "$MANIFEST" || (echo "allowBackup hardening missing" && exit 1)
+          grep -q 'android:usesCleartextTraffic="false"' "$MANIFEST" || (echo "cleartext hardening missing" && exit 1)
+          if grep -Eq "RECORD_AUDIO|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE" "$MANIFEST"; then
+            echo "unexpected broad permission found"
+            exit 1
+          fi
           echo "manifest permission check passed"
 
       - name: 11. 编译 Android Debug APK
@@ -105,11 +126,24 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
 
-      - name: 13. 仅在 Release 事件时附带 APK
-        if: github.event_name == 'release'
+  publish-release:
+    # Only a published release gets repository write access, in its own job.
+    if: github.event_name == 'release'
+    needs: build-android
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: 1. 下载构建产物
+        uses: actions/download-artifact@v8
+        with:
+          name: app-debug-apk
+          path: apk
+
+      - name: 2. 附加到 Release
         uses: softprops/action-gh-release@v3
         with:
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+          files: apk/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-

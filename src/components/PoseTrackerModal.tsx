@@ -148,6 +148,24 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
 
   useEffect(() => release, [release]);
 
+  // Camera kill-switch: backgrounding, locking the phone or leaving the page must stop the
+  // stream immediately so the system camera indicator goes out. `blur` is deliberately NOT
+  // used: the permission prompt itself blurs the window and would abort the first start.
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        stop();
+      }
+    };
+    const handlePageHide = () => stop();
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("pagehide", handlePageHide);
+    };
+  }, [stop]);
+
   // iOS Safari honours playsinline only when it is present before the stream is attached.
   useEffect(() => {
     const video = videoRef.current;
@@ -220,6 +238,9 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/60 px-6 text-center">
             <Camera size={40} className="text-cyan-300" />
             <p className="text-sm text-slate-300">点击开始后将请求相机权限</p>
+            <p className="text-xs text-slate-400">
+              画面仅在本机内存实时计算，不录制、不保存、不上传任何服务器。
+            </p>
             {isIOS() && (
               <p className="text-xs text-slate-400">
                 iPhone 需在 App 内或 https 页面打开；Safari 首次会请求“相机”权限，允许后请稍候模型加载。
@@ -243,6 +264,10 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
           </div>
         )}
       </div>
+
+      <p className="px-6 pb-1 text-center text-[11px] leading-tight text-slate-500">
+        AI 计数仅作训练辅助，请保持动作标准并量力而行；如有疼痛请立即停止。
+      </p>
 
       <div className="flex items-center justify-center gap-4 px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)]">
         {status !== "running" ? (

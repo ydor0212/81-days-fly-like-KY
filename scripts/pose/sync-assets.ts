@@ -108,7 +108,38 @@ async function main(): Promise<void> {
   console.log(`[model] verified sha256=${digest} (${statSync(target).size} bytes)`);
 
   syncWasm();
+  writeManifest();
   console.log("[done] public/mediapipe is ready");
+}
+
+interface AssetEntry {
+  file: string;
+  sha256: string;
+  bytes: number;
+}
+
+function hashDir(root: string, suffix: RegExp): AssetEntry[] {
+  if (!existsSync(root)) {
+    return [];
+  }
+  return readdirSync(root)
+    .filter((entry) => suffix.test(entry))
+    .sort()
+    .map((entry) => {
+      const full = join(root, entry);
+      return { file: entry, sha256: sha256File(full), bytes: statSync(full).size };
+    });
+}
+
+function writeManifest(): void {
+  const manifest = {
+    model: { file: MODEL_NAME, sha256: MODEL_SHA256, bytes: statSync(join(MODEL_DIR, MODEL_NAME)).size },
+    wasm: hashDir(WASM_DIR, /\.(wasm|js)$/),
+    generated_at: new Date().toISOString(),
+  };
+  const target = join(PUBLIC_DIR, "assets-manifest.json");
+  writeFileSync(target, `${JSON.stringify(manifest, null, 2)}\n`, "utf-8");
+  console.log(`[manifest] ${target} (${manifest.wasm.length} wasm assets)`);
 }
 
 main().catch((error) => {
