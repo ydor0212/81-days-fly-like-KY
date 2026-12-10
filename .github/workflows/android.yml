@@ -1,10 +1,24 @@
 name: Build Android APK
 
 # Manual runs are for personal-fork testing only: they publish an artifact, never a release.
+# NOTE: `workflow_dispatch` only appears once this file is on the repository's DEFAULT branch.
+# The fork keeps `main` untouched (task rule), so a scoped `push` trigger is used instead:
+# pushing the pose branch (only when these paths change) starts the smoke build automatically.
 on:
   release:
     types: [published]
   workflow_dispatch:
+  push:
+    branches:
+      - feat/pose-tracking
+    paths:
+      - '.github/workflows/android.yml'
+      - 'src/pose/**'
+      - 'src/components/PoseTrackerModal.tsx'
+      - 'src/components/GymSessionView.tsx'
+      - 'scripts/pose/**'
+      - 'package.json'
+      - 'tsconfig.json'
 
 jobs:
   build-android:
