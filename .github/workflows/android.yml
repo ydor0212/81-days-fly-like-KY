@@ -107,11 +107,19 @@ jobs:
           print("manifest hardened:", attributes)
           PY
           MANIFEST=android/app/src/main/AndroidManifest.xml
-          grep -q "android.permission.CAMERA" "$MANIFEST" || (echo "CAMERA permission missing" && exit 1)
-          grep -q 'android:allowBackup="false"' "$MANIFEST" || (echo "allowBackup hardening missing" && exit 1)
-          grep -q 'android:usesCleartextTraffic="false"' "$MANIFEST" || (echo "cleartext hardening missing" && exit 1)
+          dump_manifest() {
+            echo "---- manifest head ----"
+            sed -n '1,40p' "$MANIFEST" || true
+            echo "---- application tag ----"
+            grep -o '<application[^>]*>' "$MANIFEST" || echo "(no <application> tag found)"
+            echo "-----------------------"
+          }
+          grep -q "android.permission.CAMERA" "$MANIFEST" || { echo "CAMERA permission missing"; dump_manifest; exit 1; }
+          grep -q 'android:allowBackup="false"' "$MANIFEST" || { echo "allowBackup hardening missing"; dump_manifest; exit 1; }
+          grep -q 'android:usesCleartextTraffic="false"' "$MANIFEST" || { echo "cleartext hardening missing"; dump_manifest; exit 1; }
           if grep -Eq "RECORD_AUDIO|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE" "$MANIFEST"; then
             echo "unexpected broad permission found"
+            dump_manifest
             exit 1
           fi
           echo "manifest permission check passed"
