@@ -150,7 +150,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
       } catch (err) {
         release();
         setStatus("error");
-        setError(err instanceof Error ? err.message : String(err));
+        setError(err instanceof Error ? `${err.name}: ${err.message}` : String(err));
       }
     },
     [loop, release],
@@ -294,7 +294,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
 
         {status === "error" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 px-6 text-center">
-            <p className="text-sm text-rose-300">无法启动追踪：{error}</p>
+            <p className="text-sm text-rose-300">无法启动追踪：{error}</p>`n            <p className="text-[11px] leading-tight text-slate-400">`n              secure={String(typeof window !== "undefined" && window.isSecureContext)} · media=`n              {String(typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia)} · `n              {typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 48) : ""}`n            </p>
             <p className="text-xs text-slate-400">
               请确认已在系统设置中允许 Rimline 使用相机，并保证在 https 或 App 内打开。
             </p>

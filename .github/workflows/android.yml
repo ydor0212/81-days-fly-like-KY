@@ -10,6 +10,8 @@ on:
   push:
     branches:
       - feat/pose-tracking
+    tags:
+      - 'v*'
     paths:
       - '.github/workflows/android.yml'
       - 'src/pose/**'
@@ -177,7 +179,7 @@ jobs:
 
   publish-release:
     # Only a published release gets repository write access, in its own job.
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
     needs: build-android
     runs-on: ubuntu-latest
     permissions:
