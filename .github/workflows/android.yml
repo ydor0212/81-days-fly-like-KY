@@ -124,17 +124,55 @@ jobs:
           fi
           echo "manifest permission check passed"
 
-      - name: 11. 编译 Android Debug APK
+      - name: 11. 编译 Debug 与 Release 变体
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug assembleRelease --no-daemon
 
-      - name: 12. 上传 APK 为构建产物 (仅 Artifact)
+      - name: 12. 签名 Release APK（优先用 Secrets，否则用一次性调试密钥）
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          APK_DIR=android/app/build/outputs/apk/release
+          UNSIGNED="$APK_DIR/app-release-unsigned.apk"
+          test -f "$UNSIGNED" || { echo "release apk not found"; ls -R "$APK_DIR"; exit 1; }
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "using build-tools: $BUILD_TOOLS"
+
+          KS=android/app/release.keystore
+          PASS="${KEYSTORE_PASSWORD:-rimline-local-test}"
+          ALIAS="${KEY_ALIAS:-rimline}"
+          if [ -n "${KEYSTORE_B64}" ]; then
+            echo "signing with the keystore from repository secrets"
+            echo "$KEYSTORE_B64" | base64 -d > "$KS"
+          else
+            echo "WARNING: no ANDROID_KEYSTORE_BASE64 secret; generating a throwaway key."
+            echo "WARNING: each run produces a different signature, so an existing install must be uninstalled first."
+            keytool -genkeypair -v -keystore "$KS" -alias "$ALIAS" -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$PASS" -keypass "$PASS" \
+              -dname "CN=Rimline Local Test, O=Rimline, C=CN" > /dev/null
+          fi
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" /tmp/rimline-aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KS" --ks-pass "pass:$PASS" --key-pass "pass:$PASS" --ks-key-alias "$ALIAS" \
+            --out "$APK_DIR/app-release.apk" /tmp/rimline-aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK_DIR/app-release.apk" | head -5
+          rm -f "$KS"
+          ls -lh "$APK_DIR"
+
+      - name: 13. 上传 Debug 与 Release APK
         uses: actions/upload-artifact@v7
         with:
-          name: app-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: rimline-apks
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/release/app-release.apk
           retention-days: 7
 
   publish-release:
@@ -149,12 +187,12 @@ jobs:
       - name: 1. 下载构建产物
         uses: actions/download-artifact@v8
         with:
-          name: app-debug-apk
-          path: apk
+          name: rimline-apks
+          path: apks
 
       - name: 2. 附加到 Release
         uses: softprops/action-gh-release@v3
         with:
-          files: apk/app-debug.apk
+          files: apks/release/app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
