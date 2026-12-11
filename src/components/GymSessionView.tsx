@@ -33,6 +33,7 @@ import {
   estimateComposite1Rm,
   resolveCustomizedGymSession,
 } from '../utils/performanceModel';
+import { mapDrillToExercise } from '../pose/drill-mapper';
 
 const PoseTrackerModal = lazy(() => import('./PoseTrackerModal'));
 
@@ -99,7 +100,12 @@ export function GymSessionView({
   const [keptRir, setKeptRir] = useState<boolean>(true);
   const [velocityCrisp, setVelocityCrisp] = useState<boolean>(true);
   const [notes, setNotes] = useState<string>('');
-  const [poseTarget, setPoseTarget] = useState<{ name: string; reps: number } | null>(null);
+  const [poseTarget, setPoseTarget] = useState<{
+    drillId: string;
+    name: string;
+    target: number;
+    exerciseId: 'squat';
+  } | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Quick inline custom exercise adder inside session runner
@@ -310,6 +316,31 @@ export function GymSessionView({
       }
       return { ...prev, [drillId]: current };
     });
+  };
+
+  const handlePoseComplete = (count: number) => {
+    if (!poseTarget) {
+      return;
+    }
+    const { drillId, target, exerciseId } = poseTarget;
+    const drill = session.drills.find((item) => item.id === drillId);
+    if (!drill) {
+      return;
+    }
+    const states = completedMap[drillId] ?? Array.from({ length: drill.sets }, () => false);
+    const nextIndex = states.findIndex((done) => !done);
+    if (nextIndex === -1) {
+      setPoseTarget(null);
+      return;
+    }
+    toggleSet(drillId, nextIndex, drill.restSeconds);
+    const clamped = Math.max(0, Math.min(999, Math.floor(count)));
+    const tag = `[AI:${exerciseId} ${clamped}/${target}]`;
+    setNotes((prev) => {
+      const merged = `${prev} ${tag}`.trim();
+      return merged.length > 480 ? merged.slice(merged.length - 480) : merged;
+    });
+    setPoseTarget(null);
   };
 
   const handleSave = async () => {
@@ -610,20 +641,30 @@ export function GymSessionView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPoseTarget({
-                            name: drill.name[profile.language],
-                            reps: Number(drill.reps) || 0,
-                          })
+                      {(() => {
+                        const exerciseId = mapDrillToExercise(drill.name);
+                        if (!exerciseId) {
+                          return null;
                         }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-cyan-300 text-cyan-700 bg-cyan-50 hover:bg-cyan-100"
-                        title="打开 AI 姿态追踪"
-                      >
-                        <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{isZh ? 'AI 追踪' : 'AI Track'}</span>
-                      </button>
+                        return (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPoseTarget({
+                                drillId: drill.id,
+                                name: drill.name[profile.language],
+                                target: parseFirstRepNumber(drill.reps),
+                                exerciseId,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-cyan-300 text-cyan-700 bg-cyan-50 hover:bg-cyan-100"
+                            title="打开 AI 姿态追踪"
+                          >
+                            <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{isZh ? 'AI 追踪' : 'AI Track'}</span>
+                          </button>
+                        );
+                      })()}
                       <label className="flex items-center gap-1.5 text-xs font-mono text-slate-600">
                         <span>{isZh ? '负重' : 'Load'}</span>
                         <input
@@ -971,7 +1012,9 @@ export function GymSessionView({
         <Suspense fallback={null}>
           <PoseTrackerModal
             drillName={poseTarget.name}
-            targetReps={poseTarget.reps}
+            targetReps={poseTarget.target}
+            exerciseId={poseTarget.exerciseId}
+            onComplete={handlePoseComplete}
             onClose={() => setPoseTarget(null)}
           />
         </Suspense>

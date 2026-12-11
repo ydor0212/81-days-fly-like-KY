@@ -4,6 +4,8 @@ import { X, Camera, SwitchCamera, Play, Square } from "lucide-react";
 import { MonotonicClock, createPoseEngine, type PoseEngine } from "../pose/pose-landmarker";
 import { drawSkeleton } from "../pose/draw-skeleton";
 import { cameraUnavailableReason, isIOS } from "../pose/platform";
+import { createAudioFeedback, type AudioFeedback } from "../pose/audio-feedback";
+import { isFillBackAllowed, type ExerciseId } from "../pose/drill-mapper";
 
 type Status = "idle" | "starting" | "running" | "error";
 type Facing = "environment" | "user";
@@ -11,6 +13,8 @@ type Facing = "environment" | "user";
 export interface PoseTrackerModalProps {
   drillName: string;
   targetReps: number;
+  exerciseId: ExerciseId | null;
+  onComplete: (count: number) => void;
   onClose: () => void;
 }
 
@@ -19,7 +23,7 @@ export interface PoseTrackerModalProps {
  * GPU→CPU fallback, 33-landmark overlay and an fps/delegate HUD. Rep counting and the
  * GymSessionView write-back are added in S3 on top of the same loop.
  */
-export default function PoseTrackerModal({ drillName, targetReps, onClose }: PoseTrackerModalProps) {
+export default function PoseTrackerModal({ drillName, targetReps, exerciseId, onComplete, onClose }: PoseTrackerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<PoseEngine | null>(null);
@@ -28,12 +32,15 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
   const clockRef = useRef(new MonotonicClock());
   const lastVideoTimeRef = useRef(-1);
   const fpsCounterRef = useRef({ frames: 0, since: 0 });
+  const audioRef = useRef<AudioFeedback | null>(null);
 
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string>("");
   const [facing, setFacing] = useState<Facing>("environment");
   const [delegate, setDelegate] = useState<string>("-");
   const [fps, setFps] = useState(0);
+  const [count, setCount] = useState(0);
+  const [confirming, setConfirming] = useState(false);
 
   const release = useCallback(() => {
     if (rafRef.current !== null) {
@@ -47,6 +54,8 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    audioRef.current?.close();
+    audioRef.current = null;
   }, []);
 
   const stop = useCallback(() => {
@@ -107,6 +116,9 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
         return;
       }
       try {
+        if (!audioRef.current) {
+          audioRef.current = createAudioFeedback();
+        }
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
           video: { facingMode: nextFacing, width: { ideal: 640 }, height: { ideal: 480 } },
@@ -187,6 +199,25 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
     }
   }, [facing, startWith, status, stop]);
 
+  const bump = useCallback(
+    (delta: number) => {
+      setCount((prev) => {
+        const next = Math.max(0, Math.min(999, prev + delta));
+        if (delta > 0 && next !== prev) {
+          const audio = audioRef.current;
+          if (audio) {
+            audio.beep(880, 80);
+            if (targetReps > 0 && next === targetReps) {
+              audio.milestone();
+            }
+          }
+        }
+        return next;
+      });
+    },
+    [targetReps],
+  );
+
   const mirrored = facing === "user";
   const mirrorStyle = mirrored ? "scaleX(-1)" : "none";
 
@@ -234,6 +265,12 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
           {delegate === "-" ? "模型未加载" : `代理 ${delegate} · ${fps} FPS`}
         </div>
 
+        <div className="pointer-events-none absolute inset-x-0 bottom-4 text-center">
+          <div className="text-8xl font-black tabular-nums leading-none drop-shadow-lg">{count}</div>
+          <div className="mt-1 text-sm text-slate-300">/ 目标 {targetReps} 次</div>
+          <div className="mt-1 text-xs text-amber-300">自动计数接入中 · 当前请用 +1 计数</div>
+        </div>
+
         {status === "idle" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/60 px-6 text-center">
             <Camera size={40} className="text-cyan-300" />
@@ -269,7 +306,67 @@ export default function PoseTrackerModal({ drillName, targetReps, onClose }: Pos
         AI 计数仅作训练辅助，请保持动作标准并量力而行；如有疼痛请立即停止。
       </p>
 
-      <div className="flex items-center justify-center gap-4 px-4 pt-3 pb-[max(env(safe-area-inset-bottom),20px)]">
+      <div className="flex items-center justify-center gap-3 px-4 pt-2">
+        <button
+          type="button"
+          onClick={() => bump(-1)}
+          className="min-h-[48px] rounded-full bg-white/10 px-6 py-2 text-lg font-semibold"
+        >
+          −1
+        </button>
+        <button
+          type="button"
+          onClick={() => bump(1)}
+          className="min-h-[48px] rounded-full bg-white/10 px-6 py-2 text-lg font-semibold"
+        >
+          +1
+        </button>
+        <button
+          type="button"
+          onClick={() => setCount(0)}
+          className="min-h-[48px] rounded-full bg-white/10 px-5 py-2 text-sm"
+        >
+          重置
+        </button>
+      </div>
+
+      <div className="px-4 pt-2">
+        {confirming ? (
+          <div className="flex items-center justify-center gap-3">
+            <span className="text-sm text-slate-300">
+              回填 {count} / {targetReps} 次？
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onComplete(count);
+                setConfirming(false);
+              }}
+              className="min-h-[44px] rounded-full bg-emerald-500 px-5 py-2 text-sm font-semibold text-black"
+            >
+              确认回填
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirming(false)}
+              className="min-h-[44px] rounded-full bg-white/10 px-5 py-2 text-sm"
+            >
+              取消
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={!isFillBackAllowed(exerciseId) || count <= 0}
+            onClick={() => setConfirming(true)}
+            className="w-full min-h-[48px] rounded-lg bg-emerald-500 px-4 py-3 text-sm font-semibold text-black disabled:bg-slate-700 disabled:text-slate-400"
+          >
+            {isFillBackAllowed(exerciseId) ? "完成本组并回填" : "该动作暂不支持回填"}
+          </button>
+        )}
+      </div>
+
+      <div className="flex items-center justify-center gap-4 px-4 pt-2 pb-[max(env(safe-area-inset-bottom),20px)]">
         {status !== "running" ? (
           <button
             type="button"
