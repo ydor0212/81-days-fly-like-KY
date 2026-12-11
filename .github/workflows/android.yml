@@ -50,6 +50,8 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npm run pose:sync-assets
+          npm run pose:check-sync
+          npm run test:pose
 
       - name: 5. 打包网页
         run: npm run build
