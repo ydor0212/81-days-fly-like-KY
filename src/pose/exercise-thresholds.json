@@ -1,0 +1,138 @@
+{
+  "schema_version": "1.0.0",
+  "model": "pose_landmarker_full.task",
+  "model_sha256": "4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad",
+  "angle_space": "image_2d_aspect",
+  "generated_by": "scripts/02_eda_angles.py",
+  "generated_at": "2026-12-10T04:29:52-08:00",
+  "defaults": {
+    "hysteresis": 8,
+    "min_visibility": 0.5,
+    "min_phase_frames": 4,
+    "max_missing_frames": 15,
+    "fusion": "visible_weighted_mean",
+    "smoothing": {
+      "method": "streaming_savgol",
+      "window_frames": 9,
+      "polyorder": 2,
+      "delay_frames": 4,
+      "max_interp_gap": 2
+    },
+    "counting": {
+      "mode": "valley",
+      "prominence_frac": 0.45,
+      "min_rep_ms": 1200,
+      "envelope_ms": 8000,
+      "warmup_ms": 1000,
+      "min_prominence_deg": 6,
+      "max_prominence_deg": 60
+    }
+  },
+  "exercises": {
+    "squat": {
+      "display_name_zh": "深蹲",
+      "joints": [
+        {
+          "name": "left_knee",
+          "triplet": [
+            23,
+            25,
+            27
+          ],
+          "weight": 0.5
+        },
+        {
+          "name": "right_knee",
+          "triplet": [
+            24,
+            26,
+            28
+          ],
+          "weight": 0.5
+        }
+      ],
+      "fusion": "visible_weighted_mean",
+      "angle_down": 134.5,
+      "angle_up": 175,
+      "counting": {
+        "mode": "valley",
+        "prominence_frac": 0.45,
+        "min_rep_ms": 1150,
+        "envelope_ms": 8000,
+        "warmup_ms": 1000,
+        "min_prominence_deg": 6,
+        "max_prominence_deg": 60
+      },
+      "calibration": {
+        "split": "calib",
+        "cycles_used": 103,
+        "percentile_down": 90,
+        "percentile_up": 10,
+        "minima_p50": 102.7,
+        "maxima_p50": 178,
+        "min_rep_ms": 1150,
+        "cycle_ms_p05": 1533.3,
+        "cycle_ms_p50": 2018.7,
+        "counters": {
+          "videos_with_cycles": 10,
+          "cycles": 103
+        }
+      }
+    },
+    "pushup": {
+      "display_name_zh": "俯卧撑",
+      "joints": [
+        {
+          "name": "left_elbow",
+          "triplet": [
+            11,
+            13,
+            15
+          ],
+          "weight": 0.5
+        },
+        {
+          "name": "right_elbow",
+          "triplet": [
+            12,
+            14,
+            16
+          ],
+          "weight": 0.5
+        }
+      ],
+      "fusion": "visible_weighted_mean",
+      "angle_down": 72.9,
+      "angle_up": 157.5,
+      "counting": {
+        "mode": "valley",
+        "prominence_frac": 0.45,
+        "min_rep_ms": 750,
+        "envelope_ms": 8000,
+        "warmup_ms": 1000,
+        "min_prominence_deg": 6,
+        "max_prominence_deg": 60
+      },
+      "calibration": {
+        "split": "calib",
+        "cycles_used": 134,
+        "percentile_down": 90,
+        "percentile_up": 10,
+        "minima_p50": 62.3,
+        "maxima_p50": 172.4,
+        "min_rep_ms": 750,
+        "cycle_ms_p05": 1000.1,
+        "cycle_ms_p50": 2233.3,
+        "counters": {
+          "videos_with_cycles": 10,
+          "cycles": 134
+        }
+      }
+    }
+  },
+  "sync_meta": {
+    "source_path": "D:\\yanjiusheng\\environment\\gemini\\cd\\workout-pose-lab\\config\\exercise_thresholds.json",
+    "synced_at": "2026-12-11T07:02:06.586Z",
+    "source_sha256": "93e08f4a00831a1e4eb3bf7559d4a83f74bc67060dfef2819bbf0198dabf4df7"
+  }
+}

@@ -6,6 +6,15 @@ import { drawSkeleton } from "../pose/draw-skeleton";
 import { cameraUnavailableReason, isIOS } from "../pose/platform";
 import { createAudioFeedback, type AudioFeedback } from "../pose/audio-feedback";
 import { isFillBackAllowed, type ExerciseId } from "../pose/drill-mapper";
+import rawThresholds from "../pose/exercise-thresholds.json";
+import { angleFromTriplet, fuseJointAngles, visibilityOf } from "../pose/engine/angles";
+import { ValleyCounter } from "../pose/engine/counter";
+import { StreamingSavGol } from "../pose/engine/smoothing";
+import { parseThresholds } from "../pose/engine/thresholds";
+
+const CONFIGS = parseThresholds(rawThresholds);
+const DEFAULT_EXERCISE = Object.keys(CONFIGS)[0] ?? "squat";
+const CONFIG = CONFIGS.squat ?? CONFIGS[DEFAULT_EXERCISE];
 
 type Status = "idle" | "starting" | "running" | "error";
 type Facing = "environment" | "user";
@@ -33,14 +42,19 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   const lastVideoTimeRef = useRef(-1);
   const fpsCounterRef = useRef({ frames: 0, since: 0 });
   const audioRef = useRef<AudioFeedback | null>(null);
+  const smootherRef = useRef(new StreamingSavGol());
+  const counterRef = useRef<ValleyCounter | null>(null);
 
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string>("");
   const [facing, setFacing] = useState<Facing>("environment");
   const [delegate, setDelegate] = useState<string>("-");
   const [fps, setFps] = useState(0);
-  const [count, setCount] = useState(0);
+  const [autoCount, setAutoCount] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [angle, setAngle] = useState<number>(Number.NaN);
   const [confirming, setConfirming] = useState(false);
+  const count = Math.max(0, Math.min(999, autoCount + offset));
 
   const release = useCallback(() => {
     if (rafRef.current !== null) {
@@ -91,15 +105,40 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
       if (context) {
         drawSkeleton(context, result.landmarks?.[0], width, height);
       }
-      const counter = fpsCounterRef.current;
-      counter.frames += 1;
+
+      // Automatic rep counting: landmarks -> joint angles -> fused -> streaming SG -> valley counter.
+      const landmarks = result.landmarks?.[0];
+      const counter = counterRef.current;
+      if (landmarks && counter && CONFIG) {
+        const xs = landmarks.map((point) => point.x);
+        const ys = landmarks.map((point) => point.y);
+        const vis = landmarks.map((point) => point.visibility ?? 1);
+        const angles = CONFIG.joints.map((joint) =>
+          angleFromTriplet(xs, ys, vis, joint.triplet, width, height, CONFIG.minVisibility),
+        );
+        const visibilities = CONFIG.joints.map((joint) => visibilityOf(vis, joint.triplet));
+        const fused = fuseJointAngles(
+          angles,
+          CONFIG.joints.map((joint) => joint.weight),
+          visibilities,
+          CONFIG.minVisibility,
+          CONFIG.fusion,
+        );
+        const smoothed = smootherRef.current.push(fused);
+        const next = counter.update(smoothed, timestamp);
+        setAutoCount(next.reps);
+        setAngle(smoothed);
+      }
+
+      const fpsCounter = fpsCounterRef.current;
+      fpsCounter.frames += 1;
       const now = performance.now();
-      if (!counter.since) {
-        counter.since = now;
-      } else if (now - counter.since >= 1000) {
-        setFps(Math.round((counter.frames * 1000) / (now - counter.since)));
-        counter.frames = 0;
-        counter.since = now;
+      if (!fpsCounter.since) {
+        fpsCounter.since = now;
+      } else if (now - fpsCounter.since >= 1000) {
+        setFps(Math.round((fpsCounter.frames * 1000) / (now - fpsCounter.since)));
+        fpsCounter.frames = 0;
+        fpsCounter.since = now;
       }
     }
     rafRef.current = requestAnimationFrame(loop);
@@ -141,6 +180,21 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
 
         const engine = await createPoseEngine();
         engineRef.current = engine;
+        smootherRef.current = new StreamingSavGol();
+        counterRef.current = CONFIG
+          ? new ValleyCounter({
+              prominenceFrac: CONFIG.counting.prominence_frac,
+              minRepMs: CONFIG.counting.min_rep_ms,
+              envelopeMs: CONFIG.counting.envelope_ms,
+              warmupMs: CONFIG.counting.warmup_ms,
+              maxMissingFrames: CONFIG.maxMissingFrames,
+              minProminenceDeg: CONFIG.counting.min_prominence_deg,
+              maxProminenceDeg: CONFIG.counting.max_prominence_deg,
+            })
+          : null;
+        setAutoCount(0);
+        setOffset(0);
+        setAngle(Number.NaN);
         setDelegate(engine.delegate);
         setStatus("running");
         clockRef.current = new MonotonicClock();
@@ -201,13 +255,14 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
 
   const bump = useCallback(
     (delta: number) => {
-      setCount((prev) => {
-        const next = Math.max(0, Math.min(999, prev + delta));
-        if (delta > 0 && next !== prev) {
+      setOffset((prev) => {
+        const next = Math.max(-999, Math.min(999, prev + delta));
+        const total = Math.max(0, Math.min(999, autoCount + next));
+        if (delta > 0) {
           const audio = audioRef.current;
           if (audio) {
             audio.beep(880, 80);
-            if (targetReps > 0 && next === targetReps) {
+            if (targetReps > 0 && total === targetReps) {
               audio.milestone();
             }
           }
@@ -215,7 +270,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         return next;
       });
     },
-    [targetReps],
+    [autoCount, targetReps],
   );
 
   const mirrored = facing === "user";
@@ -268,7 +323,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         <div className="pointer-events-none absolute inset-x-0 bottom-4 text-center">
           <div className="text-8xl font-black tabular-nums leading-none drop-shadow-lg">{count}</div>
           <div className="mt-1 text-sm text-slate-300">/ 目标 {targetReps} 次</div>
-          <div className="mt-1 text-xs text-amber-300">自动计数接入中 · 当前请用 +1 计数</div>
+          <div className="mt-1 text-xs text-slate-300">`n            {Number.isFinite(angle) ? `角度 ${angle.toFixed(0)}°` : "检测中…"} · 自动计数`n            {offset !== 0 ? ` · 手动修正 ${offset > 0 ? "+" : ""}${offset}` : ""}`n          </div>
         </div>
 
         {status === "idle" && (
@@ -323,7 +378,12 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         </button>
         <button
           type="button"
-          onClick={() => setCount(0)}
+          onClick={() => {
+            counterRef.current?.reset(false);
+            setAutoCount(0);
+            setOffset(0);
+            setAngle(Number.NaN);
+          }}
           className="min-h-[48px] rounded-full bg-white/10 px-5 py-2 text-sm"
         >
           重置

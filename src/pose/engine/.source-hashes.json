@@ -1,0 +1,11 @@
+{
+  "source": "workout-cool/src/shared/lib/pose",
+  "hashes": {
+    "landmarks.ts": "156862960bfd530ae6ecc61fc48fc97e5eb6b68431a96d62248be74acb81534e",
+    "angles.ts": "fd691319ba3913a1a891a5b7b65b630fc324efb01531fb0d206620f24df756e4",
+    "smoothing.ts": "2bf02b23a82101fab4a26c03e1f5dc2862b31358999b32df00a4f7d6215cc7c7",
+    "counter.ts": "78b4bc48a16b5b3bbc49b05955dc7fdbfba5a28c3e43054d41e348a3d4c450ae",
+    "thresholds.ts": "51c1c7b1f53562f50f4521a5f9dce94d0209b849c64e9e0ecf2237b89e064ed9",
+    "calibration.ts": "eca42f6cc347794ce73007d9aa1235ca96caab68f5a1ada53714275a8b1b24e8"
+  }
+}
