@@ -1,4 +1,4 @@
-// @generated from workout-cool/src/shared/lib/pose/thresholds.ts sha256=51c1c7b1f53562f50f4521a5f9dce94d0209b849c64e9e0ecf2237b89e064ed9
+// @generated from workout-cool/src/shared/lib/pose/thresholds.ts sha256=9579bea0e693eb17528e7b577881b2b021a9050c3858918eaac843855677d46c
 /**
  * Threshold contract validation — ZERO third-party dependencies.
  *
@@ -48,6 +48,7 @@ export interface ExerciseConfig {
   maxMissingFrames: number;
   smoothing: SmoothingSpec;
   counting: CountingSpec;
+  form?: Record<string, unknown>;
 }
 
 export class ThresholdConfigError extends Error {
@@ -98,6 +99,7 @@ const TOP_KEYS = new Set([
 ]);
 
 const EXERCISE_KEYS = new Set([
+  "form",
   "display_name_zh",
   "joints",
   "angle_down",
@@ -272,6 +274,7 @@ export function parseThresholds(payload: unknown): Record<string, ExerciseConfig
         raw.max_missing_frames === undefined ? maxMissingFrames : asNumber(raw.max_missing_frames, `exercises.${name}.max_missing_frames`),
       smoothing: defaultSmoothing,
       counting,
+      form: (raw.form as Record<string, unknown> | undefined) ?? undefined,
     };
   }
   return configs;

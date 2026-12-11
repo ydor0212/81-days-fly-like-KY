@@ -1,10 +1,10 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "1.1.0",
   "model": "pose_landmarker_full.task",
   "model_sha256": "4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad",
   "angle_space": "image_2d_aspect",
   "generated_by": "scripts/02_eda_angles.py",
-  "generated_at": "2026-12-10T04:29:52-08:00",
+  "generated_at": "2026-12-11T01:03:11-08:00",
   "defaults": {
     "hysteresis": 8,
     "min_visibility": 0.5,
@@ -52,6 +52,77 @@
         }
       ],
       "fusion": "visible_weighted_mean",
+      "form": {
+        "primary_view": "side",
+        "rules": [
+          {
+            "id": "squat_depth",
+            "view": "side",
+            "metric": "triplet_angle",
+            "joints": [
+              {
+                "triplet": [
+                  23,
+                  25,
+                  27
+                ],
+                "weight": 0.5
+              },
+              {
+                "triplet": [
+                  24,
+                  26,
+                  28
+                ],
+                "weight": 0.5
+              }
+            ],
+            "aggregate": "cycle_min",
+            "direction": "max_at_most",
+            "default_limit": 115,
+            "min_tolerance": 15,
+            "max_tolerance": 25,
+            "priority": 1,
+            "cue_zh": "可以再蹲深一点",
+            "cue_en": "Try squatting a bit deeper"
+          },
+          {
+            "id": "squat_torso_lean",
+            "view": "side",
+            "metric": "segment_vertical_angle",
+            "segment": [
+              23,
+              11
+            ],
+            "segment_alt": [
+              24,
+              12
+            ],
+            "reference_axis": "up",
+            "aggregate": "cycle_max",
+            "direction": "max_at_most",
+            "default_limit": 50,
+            "min_tolerance": 12,
+            "max_tolerance": 20,
+            "priority": 2,
+            "cue_zh": "试着挺胸保持躯干更直立",
+            "cue_en": "Keep your chest taller"
+          },
+          {
+            "id": "squat_tempo_fast",
+            "view": "any",
+            "metric": "eccentric_ms",
+            "aggregate": "cycle_value",
+            "direction": "min_at_least",
+            "default_limit": 500,
+            "min_tolerance": 150,
+            "max_tolerance": 400,
+            "priority": 3,
+            "cue_zh": "放慢下放节奏",
+            "cue_en": "Slow down the descent"
+          }
+        ]
+      },
       "angle_down": 134.5,
       "angle_up": 175,
       "counting": {
@@ -132,7 +203,7 @@
   },
   "sync_meta": {
     "source_path": "D:\\yanjiusheng\\environment\\gemini\\cd\\workout-pose-lab\\config\\exercise_thresholds.json",
-    "synced_at": "2026-12-11T07:02:06.586Z",
-    "source_sha256": "93e08f4a00831a1e4eb3bf7559d4a83f74bc67060dfef2819bbf0198dabf4df7"
+    "synced_at": "2026-12-11T09:04:10.977Z",
+    "source_sha256": "3732c90b05a9fa03f7e4400ca82f2a1478dc3fc1b76f7850efc37caf6e7a8dbc"
   }
 }
