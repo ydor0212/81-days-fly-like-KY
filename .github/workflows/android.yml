@@ -92,16 +92,19 @@ jobs:
               text = text.replace("<application", perms + "    <application", 1)
 
 
-          def ensure_attr(source: str, name: str, value: str) -> str:
-              if name in source:
-                  return source
+          def set_attr(source: str, name: str, value: str) -> str:
+              # Capacitor's template already ships android:allowBackup="true": overwrite in place.
+              pattern = re.compile(re.escape(name) + r'="[^"]*"')
+              if pattern.search(source):
+                  return pattern.sub(f'{name}="{value}"', source, count=1)
               return re.sub(r"<application\b", f'<application\n        {name}="{value}"', source, count=1)
 
 
-          text = ensure_attr(text, "android:allowBackup", "false")
-          text = ensure_attr(text, "android:usesCleartextTraffic", "false")
+          text = set_attr(text, "android:allowBackup", "false")
+          text = set_attr(text, "android:usesCleartextTraffic", "false")
           p.write_text(text, encoding="utf-8")
-          print("manifest hardened")
+          attributes = dict(re.findall(r'(android:(?:allowBackup|usesCleartextTraffic))="([^"]*)"', text))
+          print("manifest hardened:", attributes)
           PY
           MANIFEST=android/app/src/main/AndroidManifest.xml
           grep -q "android.permission.CAMERA" "$MANIFEST" || (echo "CAMERA permission missing" && exit 1)
