@@ -18,9 +18,9 @@ export function ImageWithFallback({
 
   if (failed) {
     return (
-      <div className="w-full h-full bg-gradient-to-br from-slate-100 via-slate-50 to-slate-200 flex flex-col items-center justify-center p-6 text-slate-600">
-        <Activity className="w-8 h-8 text-[#EA580C] mb-2" aria-hidden="true" />
-        <span className="font-display text-lg font-semibold text-slate-800 text-center">
+      <div className="w-full h-full bg-gradient-to-br from-zinc-900 via-neutral-950 to-black flex flex-col items-center justify-center p-6 text-zinc-400">
+        <Activity className="w-8 h-8 text-white/80 mb-2" aria-hidden="true" />
+        <span className="font-display text-lg font-semibold text-zinc-100 text-center">
           {fallbackTitle}
         </span>
       </div>

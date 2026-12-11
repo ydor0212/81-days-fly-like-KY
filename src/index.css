@@ -5,28 +5,45 @@
   --font-sans: "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --color-canvas: #F8FAFC;
-  --color-surface: #FFFFFF;
-  --color-ink: #0F172A;
-  --color-ink-muted: #475569;
-  --color-border-hairline: #E2E8F0;
-  --color-accent: #EA580C;
-  --color-accent-hover: #C2410C;
-  --color-ready: #16A34A;
-  --color-caution: #D97706;
-  --color-deload: #DC2626;
+  --color-canvas: #000000;
+  --color-surface: #111216;
+  --color-spotlight: #090A0E;
+  --color-ink: #FAFAFA;
+  --color-ink-muted: #A1A1AA;
+  --color-border-hairline: rgba(255, 255, 255, 0.095);
+  --color-accent: #FFFFFF;
+  --color-accent-hover: #E4E4E7;
+  --color-ready: #34D399;
+  --color-caution: #FBBF24;
+  --color-deload: #F87171;
 }
 
 @layer base {
   html {
+    color-scheme: dark;
     font-family: var(--font-sans);
-    background-color: var(--color-canvas);
-    color: var(--color-ink);
+    background-color: #000000;
+    color: #FAFAFA;
     scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    letter-spacing: 0.005em;
+  }
+
+  body {
+    background-color: #000000;
+    color: #FAFAFA;
+    overflow-x: clip;
   }
 
   h1, h2, h3 {
     text-wrap: balance;
+  }
+
+  select option {
+    background-color: #111216;
+    color: #FAFAFA;
   }
 
   .font-display {
@@ -35,5 +52,322 @@
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Pure Black OLED Canvas with Subtle Deep Atmospheric Diffusion */
+.lab-canvas {
+  position: relative;
+  background-color: #000000;
+  background-image:
+    radial-gradient(ellipse 70% 40% at 22% -6%, rgba(56, 189, 248, 0.095) 0%, rgba(30, 58, 138, 0.04) 44%, transparent 74%),
+    radial-gradient(ellipse 62% 38% at 84% 16%, rgba(124, 58, 237, 0.085) 0%, rgba(67, 56, 202, 0.03) 44%, transparent 72%),
+    radial-gradient(circle at 50% 84%, rgba(14, 165, 233, 0.06) 0%, rgba(109, 40, 217, 0.025) 36%, transparent 66%),
+    radial-gradient(rgba(255, 255, 255, 0.038) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 28px 28px;
+}
+
+/* Ultra-Slow GPU-Composited Spatial Ambient Glow Orbs */
+@keyframes ambient-drift-a {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.44;
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.07);
+    opacity: 0.62;
+  }
+}
+
+@keyframes ambient-drift-b {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1.04);
+    opacity: 0.38;
+  }
+  50% {
+    transform: translate3d(-4%, -3%, 0) scale(0.95);
+    opacity: 0.56;
+  }
+}
+
+@keyframes ambient-drift-c {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(0.98);
+    opacity: 0.34;
+  }
+  50% {
+    transform: translate3d(3%, -4%, 0) scale(1.08);
+    opacity: 0.52;
+  }
+}
+
+.spatial-ambient-a {
+  animation: ambient-drift-a 16s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.spatial-ambient-b {
+  animation: ambient-drift-b 22s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.spatial-ambient-c {
+  animation: ambient-drift-c 26s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* Smoked Obsidian Frosted Glass Card with Subtle Physical Slab Thickness */
+.card-lab {
+  background: linear-gradient(
+    154deg,
+    rgba(255, 255, 255, 0.06) 0%,
+    rgba(14, 16, 24, 0.62) 34%,
+    rgba(5, 6, 10, 0.76) 100%
+  );
+  backdrop-filter: blur(42px) saturate(185%);
+  -webkit-backdrop-filter: blur(42px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 24px 60px -20px rgba(0, 0, 0, 0.94),
+    0 8px 24px -8px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 1px 0 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  contain: layout style;
+}
+
+.card-lab-hover:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow:
+    0 28px 68px -18px rgba(0, 0, 0, 0.96),
+    0 10px 28px -10px rgba(56, 189, 248, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 1px 0 0 rgba(255, 255, 255, 0.12),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Deep Smoked Spotlight Card (Primary Telemetry, Timeline Stage & SVG Timer) */
+.card-spotlight {
+  background: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.085) 0%,
+    rgba(30, 58, 108, 0.14) 24%,
+    rgba(11, 13, 20, 0.68) 58%,
+    rgba(3, 4, 8, 0.82) 100%
+  );
+  backdrop-filter: blur(48px) saturate(195%);
+  -webkit-backdrop-filter: blur(48px) saturate(195%);
+  border: 1px solid rgba(255, 255, 255, 0.19);
+  box-shadow:
+    0 28px 72px -20px rgba(0, 0, 0, 0.96),
+    0 10px 32px -12px rgba(56, 189, 248, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 1px 0 0 rgba(255, 255, 255, 0.12),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+  contain: layout style;
+}
+
+/* Sticky Top Smoked Liquid Glass Bar */
+.liquid-glass-header {
+  background: linear-gradient(
+    180deg,
+    rgba(10, 11, 16, 0.64) 0%,
+    rgba(3, 4, 7, 0.72) 100%
+  );
+  backdrop-filter: blur(44px) saturate(190%);
+  -webkit-backdrop-filter: blur(44px) saturate(190%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 12px 36px -14px rgba(0, 0, 0, 0.9),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  transform: translateZ(0);
+}
+
+/* iOS 27 Floating Smoked Liquid Glass Pill Dock (All Devices) */
+.liquid-glass-dock {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.085) 0%,
+    rgba(16, 18, 26, 0.64) 44%,
+    rgba(8, 9, 14, 0.76) 100%
+  );
+  backdrop-filter: blur(52px) saturate(205%);
+  -webkit-backdrop-filter: blur(52px) saturate(205%);
+  border: 1px solid rgba(255, 255, 255, 0.19);
+  box-shadow:
+    0 28px 68px -12px rgba(0, 0, 0, 0.96),
+    0 8px 24px -6px rgba(0, 0, 0, 0.8),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 0 24px rgba(255, 255, 255, 0.035);
+  transform: translateZ(0);
+}
+
+/* Recessed Liquid Glass Active Lens Capsule inside Floating Dock */
+.liquid-glass-lens {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(6, 7, 12, 0.86) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.26),
+    inset 0 -1px 1px rgba(255, 255, 255, 0.06),
+    0 8px 18px -6px rgba(0, 0, 0, 0.94);
+  will-change: transform;
+}
+
+/* Floating Liquid Glass Popover / Toast */
+.liquid-glass-popover {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(14, 16, 24, 0.74) 40%,
+    rgba(5, 6, 10, 0.86) 100%
+  );
+  backdrop-filter: blur(50px) saturate(195%);
+  -webkit-backdrop-filter: blur(50px) saturate(195%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    0 30px 72px -14px rgba(0, 0, 0, 0.96),
+    0 8px 24px -6px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 1px 0 0 rgba(255, 255, 255, 0.09),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.07);
+  transform: translateZ(0);
+}
+
+/* iOS 27.0 Smoked Crystal Spatial Bottom Sheet Surface */
+.spatial-sheet {
+  background: linear-gradient(
+    166deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(15, 18, 28, 0.7) 26%,
+    rgba(7, 9, 15, 0.82) 66%,
+    rgba(3, 4, 8, 0.9) 100%
+  );
+  backdrop-filter: blur(60px) saturate(210%);
+  -webkit-backdrop-filter: blur(60px) saturate(210%);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow:
+    0 -18px 72px -14px rgba(0, 0, 0, 0.96),
+    0 36px 92px -16px rgba(0, 0, 0, 0.98),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.36),
+    inset 1px 0 0 rgba(255, 255, 255, 0.11),
+    inset -1px 0 0 rgba(255, 255, 255, 0.07),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 0 36px rgba(255, 255, 255, 0.03);
+  transform: translateZ(0);
+}
+
+/* Uniform Dark Glass Input / Select / Textarea */
+.input-glass {
+  background-color: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #FAFAFA;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.input-glass:focus {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.44);
+  background-color: rgba(255, 255, 255, 0.09);
+}
+
+.input-glass::placeholder {
+  color: rgba(161, 161, 170, 0.62);
+}
+
+/* Specular Platinum Primary CTA with GPU-Composited Shimmer Sweep */
+.btn-shimmer {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  box-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.55),
+    0 12px 28px -10px rgba(255, 255, 255, 0.24),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.72);
+}
+
+.btn-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    112deg,
+    transparent 24%,
+    rgba(255, 255, 255, 0.4) 48%,
+    rgba(255, 255, 255, 0.14) 56%,
+    transparent 76%
+  );
+  transform: translate3d(-125%, 0, 0);
+  transition: transform 560ms cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.btn-shimmer:hover:not(:disabled)::after {
+  transform: translate3d(125%, 0, 0);
+}
+
+/* Secondary Translucent Smoked Glass Pill Button with Fine Edge Thickness */
+.btn-glass {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.085) 0%,
+    rgba(255, 255, 255, 0.03) 100%
+  );
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #F4F4F5;
+  box-shadow:
+    0 8px 22px -10px rgba(0, 0, 0, 0.86),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.btn-glass:hover:not(:disabled) {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.06) 100%
+  );
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #FFFFFF;
+}
+
+/* Breathing Silver-White Halo for Running Rest Timer (Compositor-Only) */
+@keyframes timer-breathe {
+  0%, 100% {
+    opacity: 0.24;
+    transform: scale3d(0.95, 0.95, 1);
+  }
+  50% {
+    opacity: 0.62;
+    transform: scale3d(1.06, 1.06, 1);
+  }
+}
+
+.timer-halo-active {
+  animation: timer-breathe 2.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timer-halo-active,
+  .spatial-ambient-a,
+  .spatial-ambient-b,
+  .spatial-ambient-c {
+    animation: none;
+    opacity: 0.6;
+  }
+  .btn-shimmer::after {
+    display: none;
   }
 }

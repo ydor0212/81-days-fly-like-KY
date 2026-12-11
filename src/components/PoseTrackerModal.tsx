@@ -277,7 +277,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   const mirrorStyle = mirrored ? "scaleX(-1)" : "none";
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-black text-white">
+    <div className="fixed inset-0 z-[70] flex flex-col bg-black text-white">
       <div className="flex items-center justify-between px-4 pt-[max(env(safe-area-inset-top),16px)] pb-2">
         <div className="text-sm font-medium">
           <span className="text-cyan-300">AI 追踪</span>

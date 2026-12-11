@@ -43,6 +43,28 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(userId));
     }
 
+    // Validation Blueprint: LoggedDrillItem (first-element type/size guard for Pillar 5)
+    function isValidLoggedDrillItem(item) {
+      return item is map
+        && item.keys().hasAll([
+          'drillId', 'name', 'sectionLabel', 'reps',
+          'loadKg', 'completedSets', 'totalSets', 'setStates'
+        ])
+        && item.keys().hasOnly([
+          'drillId', 'name', 'sectionLabel', 'reps',
+          'loadKg', 'completedSets', 'totalSets', 'setStates'
+        ])
+        && item.drillId is string && item.drillId.size() >= 1 && item.drillId.size() <= 80
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 120
+        && item.sectionLabel is string && item.sectionLabel.size() <= 60
+        && item.reps is string && item.reps.size() <= 32
+        && item.loadKg is number && item.loadKg >= 0 && item.loadKg <= 300
+        && item.completedSets is number && item.completedSets >= 0 && item.completedSets <= 20
+        && item.totalSets is number && item.totalSets >= 1 && item.totalSets <= 20 && item.completedSets <= item.totalSets
+        && item.setStates is list && item.setStates.size() >= 1 && item.setStates.size() <= 20
+        && item.setStates[0] is bool;
+    }
+
     // Validation Blueprint: AthleteProfile
     function isValidAthleteProfile(data) {
       return data.keys().hasAll([
@@ -84,7 +106,8 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'ownerId', 'date', 'weekNumber', 'dayKey', 'sessionTitle',
         'completedSets', 'totalSets', 'durationMin', 'rpe',
-        'painScore', 'topLoadKg', 'notes', 'createdAt'
+        'painScore', 'topLoadKg', 'notes', 'createdAt',
+        'source', 'phaseNumber', 'waveIndex', 'moduleId', 'rirEstimate', 'drills', 'updatedAt'
       ])
       && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
       && isValidDateString(data.date)
@@ -98,7 +121,14 @@ service cloud.firestore {
       && data.painScore is number && data.painScore >= 0 && data.painScore <= 10
       && data.topLoadKg is number && data.topLoadKg >= 0 && data.topLoadKg <= 300
       && data.notes is string && data.notes.size() <= 500
-      && data.createdAt is timestamp;
+      && data.createdAt is timestamp
+      && (!('source' in data) || (data.source is string && data.source.size() <= 10 && data.source in ['gym', 'court']))
+      && (!('phaseNumber' in data) || (data.phaseNumber is number && data.phaseNumber >= 1 && data.phaseNumber <= 3))
+      && (!('waveIndex' in data) || (data.waveIndex is number && data.waveIndex >= 1 && data.waveIndex <= 10))
+      && (!('moduleId' in data) || (data.moduleId is string && data.moduleId.size() <= 64))
+      && (!('rirEstimate' in data) || (data.rirEstimate is number && data.rirEstimate >= 0 && data.rirEstimate <= 5))
+      && (!('drills' in data) || (data.drills is list && data.drills.size() <= 25 && (data.drills.size() == 0 || isValidLoggedDrillItem(data.drills[0]))))
+      && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     // Validation Blueprint: ShootingLog
@@ -230,8 +260,25 @@ service cloud.firestore {
           && isValidId(logId)
           && isValidWorkoutLog(incoming())
           && incoming().createdAt == request.time
+          && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
           && parentUserExists(userId);
-        allow update: if false;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && isValidWorkoutLog(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            // Action: Edit or Retroactively Update Daily Workout Check-In
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'date', 'weekNumber', 'dayKey', 'sessionTitle',
+              'completedSets', 'totalSets', 'durationMin', 'rpe',
+              'painScore', 'topLoadKg', 'notes',
+              'source', 'phaseNumber', 'waveIndex', 'moduleId', 'rirEstimate', 'drills', 'updatedAt'
+            ])
+          );
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(logId) && existing().ownerId == request.auth.uid && parentUserExists(userId);
       }
 

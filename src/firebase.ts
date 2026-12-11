@@ -28,6 +28,8 @@ import {
   type AthleteProfile,
   type CustomGymPlanMap,
   type CustomGymPlanOverride,
+  type LoggedDrillItem,
+  type PhaseNumber,
   type WorkoutLog,
   type ShootingLog,
   type MetricLog,
@@ -278,20 +280,40 @@ export async function loadAllUserLogs(uid: string): Promise<{
   }
 }
 
-export async function addWorkoutLogCloud(
-  uid: string,
-  entry: Omit<WorkoutLog, 'id' | 'ownerId'>,
-): Promise<WorkoutLog> {
-  const id = makeDocId('wk');
-  const path = `users/${uid}/workoutLogs/${id}`;
+export function sanitizeLoggedDrills(drills?: LoggedDrillItem[]): LoggedDrillItem[] | undefined {
+  if (!Array.isArray(drills)) return undefined;
+  return drills.slice(0, 25).map((item, idx) => {
+    const rawTotal = clampNumber(Math.round(Number(item.totalSets || 1)), 1, 20);
+    const rawStates = Array.isArray(item.setStates) ? item.setStates.slice(0, rawTotal) : [];
+    const setStates: boolean[] = Array.from({ length: rawTotal }, (_, i) => Boolean(rawStates[i]));
+    const completedSets = clampNumber(
+      setStates.filter(Boolean).length,
+      0,
+      rawTotal,
+    );
+    return {
+      drillId: sanitizeString(item.drillId || `drill_${idx + 1}`, 80) || `drill_${idx + 1}`,
+      name: sanitizeString(item.name || 'Exercise', 120) || 'Exercise',
+      sectionLabel: sanitizeString(item.sectionLabel || '', 60),
+      reps: sanitizeString(item.reps || '', 32),
+      loadKg: clampNumber(Number(item.loadKg || 0), 0, 300),
+      completedSets,
+      totalSets: rawTotal,
+      setStates,
+    };
+  });
+}
+
+function buildSanitizedWorkoutFields(entry: Omit<WorkoutLog, 'id' | 'ownerId'>) {
   const totalSets = clampNumber(Math.round(entry.totalSets), 1, 100);
   const completedSets = clampNumber(Math.round(entry.completedSets), 0, totalSets);
-  const payload = {
-    ownerId: uid,
+  const cleanDrills = sanitizeLoggedDrills(entry.drills);
+
+  const fields: Omit<WorkoutLog, 'id' | 'ownerId'> = {
     date: entry.date.slice(0, 10),
     weekNumber: clampNumber(Math.round(entry.weekNumber), 1, 10),
     dayKey: entry.dayKey,
-    sessionTitle: sanitizeString(entry.sessionTitle || 'Training Session', 120),
+    sessionTitle: sanitizeString(entry.sessionTitle || 'Training Session', 120) || 'Training Session',
     completedSets,
     totalSets,
     durationMin: clampNumber(Math.round(entry.durationMin), 1, 240),
@@ -299,15 +321,65 @@ export async function addWorkoutLogCloud(
     painScore: clampNumber(Number(entry.painScore), 0, 10),
     topLoadKg: clampNumber(Number(entry.topLoadKg), 0, 300),
     notes: sanitizeString(entry.notes || '', 500),
+  };
+
+  if (entry.source === 'gym' || entry.source === 'court') {
+    fields.source = entry.source;
+  }
+  if (typeof entry.phaseNumber === 'number') {
+    fields.phaseNumber = clampNumber(Math.round(entry.phaseNumber), 1, 3) as PhaseNumber;
+  }
+  if (typeof entry.waveIndex === 'number') {
+    fields.waveIndex = clampNumber(Math.round(entry.waveIndex), 1, 10);
+  }
+  if (typeof entry.moduleId === 'string' && entry.moduleId.trim().length > 0) {
+    fields.moduleId = sanitizeString(entry.moduleId, 64);
+  }
+  if (typeof entry.rirEstimate === 'number') {
+    fields.rirEstimate = clampNumber(Number(entry.rirEstimate), 0, 5);
+  }
+  if (cleanDrills !== undefined) {
+    fields.drills = cleanDrills;
+  }
+
+  return fields;
+}
+
+export async function addWorkoutLogCloud(
+  uid: string,
+  entry: Omit<WorkoutLog, 'id' | 'ownerId'>,
+): Promise<WorkoutLog> {
+  const id = makeDocId('wk');
+  const path = `users/${uid}/workoutLogs/${id}`;
+  const fields = buildSanitizedWorkoutFields(entry);
+  const payload = {
+    ownerId: uid,
+    ...fields,
     createdAt: serverTimestamp(),
   };
   try {
     await setDoc(doc(db, 'users', uid, 'workoutLogs', id), payload);
-    const { createdAt: _ts, ...rest } = payload;
-    void _ts;
-    return { id, ...rest };
+    return { id, ownerId: uid, ...fields };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateWorkoutLogCloud(
+  uid: string,
+  logId: string,
+  entry: Omit<WorkoutLog, 'id' | 'ownerId'>,
+): Promise<WorkoutLog> {
+  const path = `users/${uid}/workoutLogs/${logId}`;
+  const fields = buildSanitizedWorkoutFields(entry);
+  try {
+    await updateDoc(doc(db, 'users', uid, 'workoutLogs', logId), {
+      ...fields,
+      updatedAt: serverTimestamp(),
+    });
+    return { id: logId, ownerId: uid, ...fields };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

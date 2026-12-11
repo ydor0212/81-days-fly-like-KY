@@ -1,14 +1,19 @@
 import { useEffect, useState } from 'react';
 import { type User } from 'firebase/auth';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   Activity,
   CalendarRange,
+  CheckCircle2,
   Cloud,
   Dumbbell,
+  Globe,
   LayoutDashboard,
   LogOut,
-  Play,
+  Plus,
   Target,
+  User as UserIcon,
+  X,
 } from 'lucide-react';
 import {
   type AthleteProfile,
@@ -24,6 +29,7 @@ import {
   DEFAULT_PROFILE,
   clampNumber,
   computeRecommendedSprintCap,
+  getDayKeyFromIsoDate,
   getGymPlanKey,
 } from './types';
 import {
@@ -40,6 +46,7 @@ import {
   signInWithGoogle,
   signOutUser,
   subscribeAuth,
+  updateWorkoutLogCloud,
 } from './firebase';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OverviewView } from './components/OverviewView';
@@ -47,6 +54,17 @@ import { GymPlanView } from './components/GymPlanView';
 import { GymSessionView, type WorkoutFeedbackPayload } from './components/GymSessionView';
 import { CourtHubView } from './components/CourtHubView';
 import { ProgressRehabView } from './components/ProgressRehabView';
+import {
+  SpatialQuickLogDrawer,
+  type SpatialSheetMode,
+} from './components/SpatialQuickLogDrawer';
+import {
+  SPRING_LENS,
+  SPRING_SHEET,
+  SPRING_TACTILE,
+  SPRING_VIEW,
+  TACTILE_BUTTON_MOTION,
+} from './utils/spatialMotion';
 
 const STORAGE_KEYS = {
   profile: 'rimline_profile_v1',
@@ -63,15 +81,71 @@ const SEED_WORKOUTS: WorkoutLog[] = [
     ownerId: 'local_athlete',
     date: '2026-12-10',
     weekNumber: 1,
-    dayKey: 'thu',
+    dayKey: 'tue',
     sessionTitle: '[健身房] 下肢最大肌力日（IMG_6581 波浪第 1 次：110 kg 3×3）',
-    completedSets: 3,
-    totalSets: 3,
-    durationMin: 65,
+    completedSets: 14,
+    totalSets: 14,
+    durationMin: 70,
     rpe: 8.5,
     painScore: 1,
     topLoadKg: 110,
-    notes: '[e1RM:122.3] [STR:3] · 12.10 初始基准已完成，下周二 12.15 切入波浪第 2 次 105 kg 4×4。',
+    source: 'gym',
+    phaseNumber: 1,
+    waveIndex: 1,
+    rirEstimate: 2,
+    drills: [
+      {
+        drillId: 'gym_tue_warm_p1',
+        name: '泡沫轴放松下肢 → 仰卧抓腿踢直 (Askling Extender) 10 次/腿 → 单腿臀桥 3×10 → 连续踝跳 3×10',
+        sectionLabel: '1. 热身激活 (15分钟)',
+        reps: '15 分钟完整流程',
+        loadKg: 0,
+        completedSets: 1,
+        totalSets: 1,
+        setStates: [true],
+      },
+      {
+        drillId: 'gym_tue_ramp_p1',
+        name: '空杆 20kg×10 → 60kg×6 → 80kg×3 → 95kg×1',
+        sectionLabel: '2. 递增热身',
+        reps: '10 / 6 / 3 / 1',
+        loadKg: 95,
+        completedSets: 4,
+        totalSets: 4,
+        setStates: [true, true, true, true],
+      },
+      {
+        drillId: 'gym_tue_main_w1',
+        name: '杠铃波浪深蹲（第 1 次：110 kg 3×3）',
+        sectionLabel: '3. 正式主项 (IMG_6581 波浪)',
+        reps: '3',
+        loadKg: 110,
+        completedSets: 3,
+        totalSets: 3,
+        setStates: [true, true, true],
+      },
+      {
+        drillId: 'gym_tue_bss_p1',
+        name: '保加利亚单腿蹲 3×5/腿（5 秒极慢下放 + 1 秒底停 + 极速起立）',
+        sectionLabel: '4. 三阶段离心辅助',
+        reps: '5 次/腿',
+        loadKg: 24,
+        completedSets: 3,
+        totalSets: 3,
+        setStates: [true, true, true],
+      },
+      {
+        drillId: 'gym_tue_rdl_p1',
+        name: '罗马尼亚硬拉（RDL）3×8（下放 3–4 秒）',
+        sectionLabel: '4. 后链离心辅助',
+        reps: '8',
+        loadKg: 60,
+        completedSets: 3,
+        totalSets: 3,
+        setStates: [true, true, true],
+      },
+    ],
+    notes: '[e1RM:122.3] [STR:9] · 12.10 初始基准已完成，下周二 12.15 切入波浪第 2 次 105 kg 4×4。',
   },
 ];
 
@@ -138,6 +212,19 @@ function RimlineShell() {
   );
 
   const [toast, setToast] = useState<string | null>(null);
+  const [profilePopoverOpen, setProfilePopoverOpen] = useState(false);
+  const [editingWorkoutLog, setEditingWorkoutLog] = useState<WorkoutLog | null>(null);
+  const [targetLogDate, setTargetLogDate] = useState<string | null>(null);
+  const [timelineFocusDate, setTimelineFocusDate] = useState<string | null>(null);
+  const [quickDrawer, setQuickDrawer] = useState<{
+    open: boolean;
+    mode: SpatialSheetMode;
+  }>({ open: false, mode: 'squat' });
+
+  const openQuickDrawer = (mode: SpatialSheetMode = 'squat') => {
+    setProfilePopoverOpen(false);
+    setQuickDrawer({ open: true, mode });
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -145,6 +232,17 @@ function RimlineShell() {
       setToast((prev) => (prev === msg ? null : prev));
     }, 3600);
   };
+
+  useEffect(() => {
+    if (!profilePopoverOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProfilePopoverOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [profilePopoverOpen]);
 
   useEffect(() => {
     const unsub = subscribeAuth((firebaseUser) => {
@@ -275,21 +373,55 @@ function RimlineShell() {
   const handleSaveWorkout = async (
     entry: Omit<WorkoutLog, 'id' | 'ownerId'>,
     feedback?: WorkoutFeedbackPayload,
+    editingId?: string,
   ) => {
-    if (user) {
-      const created = await addWorkoutLogCloud(user.uid, entry);
-      const next = [created, ...workoutLogs];
+    const sortByDateDesc = (list: WorkoutLog[]) =>
+      [...list].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+
+    if (editingId) {
+      const existingItem = workoutLogs.find((item) => item.id === editingId);
+      const isCloudRecord =
+        Boolean(user) &&
+        !editingId.startsWith('local_') &&
+        !editingId.startsWith('baseline_');
+
+      let updated: WorkoutLog;
+      if (isCloudRecord && user) {
+        updated = await updateWorkoutLogCloud(user.uid, editingId, entry);
+      } else {
+        updated = {
+          ...entry,
+          id: editingId,
+          ownerId: existingItem?.ownerId ?? (user ? user.uid : 'local_athlete'),
+        };
+      }
+
+      const next = sortByDateDesc(
+        workoutLogs.map((item) => (item.id === editingId ? updated : item)),
+      );
       setWorkoutLogs(next);
       writeLocal(STORAGE_KEYS.workouts, next);
+      setEditingWorkoutLog(null);
+      setTargetLogDate(null);
+      setTimelineFocusDate(entry.date);
+    } else if (user) {
+      const created = await addWorkoutLogCloud(user.uid, entry);
+      const next = sortByDateDesc([created, ...workoutLogs]);
+      setWorkoutLogs(next);
+      writeLocal(STORAGE_KEYS.workouts, next);
+      setTargetLogDate(null);
+      setTimelineFocusDate(entry.date);
     } else {
       const localEntry: WorkoutLog = {
         ...entry,
         id: `local_wk_${Date.now()}`,
         ownerId: 'local_athlete',
       };
-      const next = [localEntry, ...workoutLogs];
+      const next = sortByDateDesc([localEntry, ...workoutLogs]);
       setWorkoutLogs(next);
       writeLocal(STORAGE_KEYS.workouts, next);
+      setTargetLogDate(null);
+      setTimelineFocusDate(entry.date);
     }
 
     // Automatic feedback loop from Gym Check-In -> Athlete Profile & Progress/Rehab model!
@@ -311,20 +443,30 @@ function RimlineShell() {
       await updateProfile(profilePatch);
     }
 
-    const isCourt = entry.sessionTitle.includes('[球场自主]');
-    if (isCourt) {
-      showToast(isZh ? '球场自主练打卡已保存' : 'Court session saved.');
+    const isCourt = entry.source === 'court' || entry.sessionTitle.includes('[球场自主]');
+    if (editingId) {
+      showToast(
+        isZh
+          ? `已更新 ${entry.date} 训练日档案，随时可在「进度与康复」时间轴查看`
+          : `Updated ${entry.date} training archive.`,
+      );
+    } else if (isCourt) {
+      showToast(
+        isZh
+          ? `${entry.date} 球场自主练打卡已保存，已归档至时间轴`
+          : `${entry.date} court session archived to timeline.`,
+      );
     } else if (feedback?.est1RmKg) {
       showToast(
         isZh
-          ? `打卡已保存！本课推算深蹲 1RM ≈ ${feedback.est1RmKg} kg，已反馈至「进度与康复」预测模型`
-          : `Saved! Est. 1RM ≈ ${feedback.est1RmKg} kg synced to Progress projections.`,
+          ? `${entry.date} 打卡已保存！本课推算深蹲 1RM ≈ ${feedback.est1RmKg} kg，已同步至时间轴与预测模型`
+          : `Saved ${entry.date}! Est. 1RM ≈ ${feedback.est1RmKg} kg synced to timeline & forecast.`,
       );
     } else {
       showToast(
         isZh
-          ? '健身房打卡已保存，训练负荷与痛感已反馈至「进度与康复」'
-          : 'Gym session saved & synced to Progress & Rehab.',
+          ? `${entry.date} 健身房打卡已保存，已归档至「进度与康复」每日时间轴`
+          : `${entry.date} gym session saved to Daily Timeline.`,
       );
     }
   };
@@ -436,6 +578,8 @@ function RimlineShell() {
   };
 
   const handleStartGymSession = (phase: PhaseNumber, day: GymDayKey, waveIndex?: number) => {
+    setEditingWorkoutLog(null);
+    setTargetLogDate(null);
     setSelectedPhase(phase);
     setSelectedGymDay(day);
     if (waveIndex !== undefined) setSelectedWaveIndex(waveIndex);
@@ -451,6 +595,56 @@ function RimlineShell() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleEditWorkoutLog = (log: WorkoutLog) => {
+    setEditingWorkoutLog(log);
+    setTargetLogDate(log.date);
+    const isCourt = log.source === 'court' || log.sessionTitle.includes('[球场自主]');
+    if (isCourt) {
+      setActiveTab('courtHub');
+    } else {
+      if (log.phaseNumber) {
+        setSelectedPhase(log.phaseNumber);
+      }
+      const validGymDays: GymDayKey[] = ['mon', 'tue', 'thu', 'sat'];
+      if (validGymDays.includes(log.dayKey as GymDayKey)) {
+        setSelectedGymDay(log.dayKey as GymDayKey);
+      } else if (log.sessionTitle.includes('深蹲') || log.sessionTitle.includes('下肢')) {
+        setSelectedGymDay('tue');
+      }
+      if (log.waveIndex) {
+        setSelectedWaveIndex(log.waveIndex);
+      }
+      setActiveTab('gymSession');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBackfillGymDate = (isoDate: string) => {
+    setEditingWorkoutLog(null);
+    setTargetLogDate(isoDate);
+    const weekday = getDayKeyFromIsoDate(isoDate);
+    const validGymDays: GymDayKey[] = ['mon', 'tue', 'thu', 'sat'];
+    if (validGymDays.includes(weekday as GymDayKey)) {
+      setSelectedGymDay(weekday as GymDayKey);
+    }
+    setActiveTab('gymSession');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBackfillCourtDate = (isoDate: string) => {
+    setEditingWorkoutLog(null);
+    setTargetLogDate(isoDate);
+    setActiveTab('courtHub');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleViewInTimeline = (isoDate: string) => {
+    setTimelineFocusDate(isoDate);
+    setEditingWorkoutLog(null);
+    setActiveTab('progress');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const navItems: { key: NavTab; zh: string; en: string; icon: typeof LayoutDashboard }[] = [
     { key: 'overview', zh: '总览', en: 'Overview', icon: LayoutDashboard },
     { key: 'gymPlan', zh: '健身房周期', en: 'Gym Plan', icon: CalendarRange },
@@ -461,257 +655,436 @@ function RimlineShell() {
 
   const pageHeading = navItems.find((i) => i.key === activeTab)?.[profile.language] ?? 'Rimline';
 
-  return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex">
-      {/* Desktop Left Sidebar (248px) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-[248px] lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
-        <div className="h-16 px-6 flex items-center border-b border-slate-200">
-          <button
-            type="button"
-            onClick={() => setActiveTab('overview')}
-            className="font-display text-2xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-          >
-            Rimline
-          </button>
-        </div>
+  const handleSelectNavTab = (tab: NavTab) => {
+    if (tab !== 'gymSession' && tab !== 'courtHub') {
+      setEditingWorkoutLog(null);
+      setTargetLogDate(null);
+    }
+    setActiveTab(tab);
+    setProfilePopoverOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
-        <nav className="flex-1 p-4 space-y-1" aria-label={isZh ? '主导航' : 'Primary Navigation'}>
+  return (
+    <div className="relative min-h-screen lab-canvas text-zinc-50 flex flex-col overflow-x-clip">
+      {/* Subtle Deep Tinted Spatial Glow Behind Smoked Obsidian Glass */}
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+        <div
+          className="spatial-ambient-a absolute -top-40 -left-24 w-[620px] h-[460px] rounded-full blur-[135px]"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(56,189,248,0.15) 0%, rgba(30,64,175,0.08) 44%, rgba(0,0,0,0) 74%)',
+          }}
+        />
+        <div
+          className="spatial-ambient-b absolute top-[24%] -right-28 w-[580px] h-[480px] rounded-full blur-[140px]"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(124,58,237,0.14) 0%, rgba(67,56,202,0.06) 46%, rgba(0,0,0,0) 76%)',
+          }}
+        />
+        <div
+          className="spatial-ambient-c absolute -bottom-32 left-[20%] w-[560px] h-[400px] rounded-full blur-[140px]"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(14,165,233,0.11) 0%, rgba(109,40,217,0.06) 45%, rgba(0,0,0,0) 76%)',
+          }}
+        />
+      </div>
+
+      {/* Spatial Foreground Workspace — Gently Recedes in 3D When Bottom Sheet Emerges */}
+      <motion.div
+        animate={{
+          scale: quickDrawer.open ? 0.965 : 1,
+          opacity: quickDrawer.open ? 0.76 : 1,
+        }}
+        transition={SPRING_SHEET}
+        className="relative z-10 flex-1 flex flex-col origin-top"
+      >
+      {/* Minimal Sticky Liquid Glass Top Bar */}
+      <header className="sticky top-0 z-30 h-14 sm:h-16 liquid-glass-header">
+        <div className="w-full max-w-6xl h-full mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <motion.button
+              type="button"
+              {...TACTILE_BUTTON_MOTION}
+              onClick={() => handleSelectNavTab('overview')}
+              className="font-display text-2xl font-bold tracking-tight text-white hover:text-zinc-200 transition-colors whitespace-nowrap shrink-0"
+            >
+              Rimline
+            </motion.button>
+            <span className="hidden sm:inline text-xs font-mono text-white/20" aria-hidden="true">
+              /
+            </span>
+            <span className="hidden sm:inline text-xs font-medium text-zinc-300 truncate">
+              {pageHeading}
+            </span>
+            <span className="hidden md:inline text-xs font-mono text-white/20" aria-hidden="true">
+              ·
+            </span>
+            <span className="hidden md:inline text-xs font-mono text-zinc-500 truncate tabular-nums">
+              {isZh
+                ? `阶段 ${selectedPhase} · ${profile.currentWeightKg.toFixed(1)}→${profile.targetWeightKg}kg · ${profile.targetTouchCm}cm`
+                : `Phase ${selectedPhase} · ${profile.currentWeightKg.toFixed(1)}→${profile.targetWeightKg}kg · ${profile.targetTouchCm}cm`}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 relative">
+            {/* Athlete Profile / Cloud Sync / Language Glass Popover Trigger */}
+            <motion.button
+              type="button"
+              {...TACTILE_BUTTON_MOTION}
+              aria-label={isZh ? '运动员档案与同步设置' : 'Athlete profile and sync'}
+              aria-expanded={profilePopoverOpen}
+              onClick={() => setProfilePopoverOpen((prev) => !prev)}
+              className={`btn-glass inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-medium whitespace-nowrap shrink-0 min-h-[40px] ${
+                profilePopoverOpen ? 'border-white/35 bg-white/15 text-white' : ''
+              }`}
+            >
+              <UserIcon className="w-3.5 h-3.5 text-zinc-200 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline font-mono tabular-nums text-zinc-200">
+                {user
+                  ? syncing
+                    ? isZh
+                      ? '同步中'
+                      : 'Sync'
+                    : isZh
+                      ? '已云同步'
+                      : 'Synced'
+                  : isZh
+                    ? '档案 · 云端'
+                    : 'Profile'}
+              </span>
+            </motion.button>
+
+            <motion.button
+              type="button"
+              {...TACTILE_BUTTON_MOTION}
+              onClick={() => openQuickDrawer('squat')}
+              className="btn-shimmer inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 text-xs font-semibold text-black bg-white hover:bg-zinc-200 rounded-full whitespace-nowrap shrink-0 min-h-[40px] shadow-[0_8px_24px_rgba(255,255,255,0.2)]"
+            >
+              <Plus className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
+              <span>{isZh ? '极速记录' : 'Quick Log'}</span>
+            </motion.button>
+
+            {/* Translucent Liquid Glass Profile & Sync Popover */}
+            <AnimatePresence>
+              {profilePopoverOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label={isZh ? '关闭设置面板' : 'Close popover'}
+                    onClick={() => setProfilePopoverOpen(false)}
+                    className="fixed inset-0 z-40 cursor-default bg-black/35"
+                  />
+                  <motion.div
+                    role="dialog"
+                    aria-label={isZh ? '运动员档案与同步' : 'Athlete Profile & Sync'}
+                    initial={{ opacity: 0, y: -8, scale: 0.96 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.96 }}
+                    transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                    className="liquid-glass-popover fixed sm:absolute right-4 sm:right-0 top-16 sm:top-12 z-50 w-[calc(100vw-32px)] sm:w-[300px] rounded-2xl p-4 space-y-4"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-mono uppercase tracking-[0.14em] text-zinc-400">
+                          {isZh ? '运动员基准档案' : 'Athlete Baseline'}
+                        </p>
+                        <p className="font-mono text-sm font-semibold text-white tabular-nums mt-0.5">
+                          {profile.heightCm} cm · {profile.currentWeightKg.toFixed(1)} → {profile.targetWeightKg} kg
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setProfilePopoverOpen(false)}
+                        aria-label={isZh ? '关闭' : 'Close'}
+                        className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                      >
+                        <X className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <div className="rounded-xl bg-black/45 border border-white/10 p-3 grid grid-cols-2 gap-2.5 font-mono text-xs tabular-nums">
+                      <div>
+                        <span className="text-zinc-500 block text-[10px]">
+                          {isZh ? '目标摸高' : 'Target Touch'}
+                        </span>
+                        <span className="text-white font-semibold">{profile.targetTouchCm} cm</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block text-[10px]">
+                          {isZh ? '深蹲估算 1RM' : 'Squat 1RM'}
+                        </span>
+                        <span className="text-white font-semibold">{profile.squat1RmKg} kg</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block text-[10px]">
+                          {isZh ? '周期截止' : 'Target Date'}
+                        </span>
+                        <span className="text-zinc-200">2027.02.15</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block text-[10px]">
+                          {isZh ? '冲刺上限' : 'Sprint Cap'}
+                        </span>
+                        <span className="text-emerald-400 font-semibold">{profile.sprintCapPct}%</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.95 }}
+                        onClick={handleToggleLanguage}
+                        className="btn-glass inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-mono font-medium rounded-xl whitespace-nowrap shrink-0 min-h-[40px]"
+                      >
+                        <Globe className="w-3.5 h-3.5 text-zinc-300" aria-hidden="true" />
+                        <span>{isZh ? 'EN' : '中文'}</span>
+                      </motion.button>
+
+                      {user ? (
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.96 }}
+                          onClick={() => {
+                            setProfilePopoverOpen(false);
+                            void handleSignOut();
+                          }}
+                          className="btn-glass flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap min-h-[40px]"
+                        >
+                          <LogOut className="w-3.5 h-3.5 text-zinc-300" aria-hidden="true" />
+                          <span>{syncing ? (isZh ? '同步中...' : 'Syncing') : isZh ? '退出云同步' : 'Sign Out'}</span>
+                        </motion.button>
+                      ) : (
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.96 }}
+                          onClick={() => {
+                            setProfilePopoverOpen(false);
+                            void handleGoogleSignIn();
+                          }}
+                          className="btn-shimmer flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-black bg-white hover:bg-zinc-200 rounded-xl whitespace-nowrap min-h-[40px]"
+                        >
+                          <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{isZh ? 'Google 云同步' : 'Cloud Sync'}</span>
+                        </motion.button>
+                      )}
+                    </div>
+                  </motion.div>
+                </>
+              )}
+            </AnimatePresence>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Workspace Canvas — Full-Width Centered OLED Layout */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-28 sm:pb-32">
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={activeTab}
+            initial={{ opacity: 0, y: 12, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.99 }}
+            transition={SPRING_VIEW}
+            style={{ willChange: 'transform, opacity' }}
+          >
+            {activeTab === 'overview' && (
+              <OverviewView
+                profile={profile}
+                selectedPhase={selectedPhase}
+                workoutLogs={workoutLogs}
+                shootingLogs={shootingLogs}
+                metricLogs={metricLogs}
+                recoveryLogs={recoveryLogs}
+                customGymPlans={customGymPlans}
+                onStartGymSession={handleStartGymSession}
+                onOpenGymPlan={handleOpenGymPlan}
+                onOpenCourtHub={() => handleSelectNavTab('courtHub')}
+                onOpenProgress={() => handleSelectNavTab('progress')}
+                onOpenQuickDrawer={openQuickDrawer}
+              />
+            )}
+
+            {activeTab === 'gymPlan' && (
+              <GymPlanView
+                profile={profile}
+                selectedPhase={selectedPhase}
+                selectedGymDay={selectedGymDay}
+                selectedWaveIndex={selectedWaveIndex}
+                workoutLogs={workoutLogs}
+                customGymPlans={customGymPlans}
+                onSelectPhase={setSelectedPhase}
+                onSelectGymDay={setSelectedGymDay}
+                onSelectWaveIndex={setSelectedWaveIndex}
+                onStartGymSession={handleStartGymSession}
+                onSaveCustomPlan={handleSaveCustomPlan}
+                onResetCustomPlan={handleResetCustomPlan}
+              />
+            )}
+
+            {activeTab === 'gymSession' && (
+              <GymSessionView
+                profile={profile}
+                phaseNumber={selectedPhase}
+                dayKey={selectedGymDay}
+                waveIndex={selectedWaveIndex}
+                customGymPlans={customGymPlans}
+                targetDate={targetLogDate}
+                editingLog={
+                  editingWorkoutLog &&
+                  editingWorkoutLog.source !== 'court' &&
+                  !editingWorkoutLog.sessionTitle.includes('[球场自主]')
+                    ? editingWorkoutLog
+                    : null
+                }
+                onCancelEditing={() => {
+                  setEditingWorkoutLog(null);
+                  setTargetLogDate(null);
+                }}
+                onViewInTimeline={handleViewInTimeline}
+                onChangeSelection={(phase, day, waveIdx) => {
+                  setSelectedPhase(phase);
+                  setSelectedGymDay(day);
+                  if (waveIdx !== undefined) setSelectedWaveIndex(waveIdx);
+                }}
+                onSaveCustomPlan={handleSaveCustomPlan}
+                onResetCustomPlan={handleResetCustomPlan}
+                onSaveWorkout={handleSaveWorkout}
+              />
+            )}
+
+            {activeTab === 'courtHub' && (
+              <CourtHubView
+                profile={profile}
+                selectedPhase={selectedPhase}
+                workoutLogs={workoutLogs}
+                targetDate={targetLogDate}
+                editingLog={
+                  editingWorkoutLog &&
+                  (editingWorkoutLog.source === 'court' ||
+                    editingWorkoutLog.sessionTitle.includes('[球场自主]'))
+                    ? editingWorkoutLog
+                    : null
+                }
+                onCancelEditing={() => {
+                  setEditingWorkoutLog(null);
+                  setTargetLogDate(null);
+                }}
+                onSaveCourtWorkout={(log, editingId) =>
+                  handleSaveWorkout(log, undefined, editingId)
+                }
+                onSaveShooting={handleSaveShooting}
+              />
+            )}
+
+            {activeTab === 'progress' && (
+              <ProgressRehabView
+                profile={profile}
+                selectedPhase={selectedPhase}
+                workoutLogs={workoutLogs}
+                shootingLogs={shootingLogs}
+                metricLogs={metricLogs}
+                recoveryLogs={recoveryLogs}
+                customGymPlans={customGymPlans}
+                initialSelectedDate={timelineFocusDate}
+                onEditWorkout={handleEditWorkoutLog}
+                onBackfillGym={handleBackfillGymDate}
+                onBackfillCourt={handleBackfillCourtDate}
+                onUpdateStandingReach={handleUpdateStandingReach}
+                onSaveMetric={handleSaveMetric}
+                onSaveRecovery={handleSaveRecovery}
+                onDeleteLog={handleDeleteLog}
+              />
+            )}
+          </motion.div>
+        </AnimatePresence>
+      </main>
+      </motion.div>
+
+      {/* Unified Floating iOS 27 Liquid Glass Bottom Pill Dock (All Devices) */}
+      <nav
+        aria-label={isZh ? '底部液态玻璃导航栏' : 'Primary Liquid Glass Dock'}
+        className="fixed bottom-4 sm:bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-20px)] max-w-[468px]"
+      >
+        <div className="liquid-glass-dock rounded-full p-1.5 grid grid-cols-5 items-center gap-0.5">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.key;
             return (
-              <button
+              <motion.button
                 key={item.key}
                 type="button"
-                onClick={() => {
-                  setActiveTab(item.key);
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 min-h-[44px] ${
+                whileHover={{ scale: 1.03 }}
+                whileTap={{ scale: 0.92 }}
+                transition={SPRING_TACTILE}
+                onClick={() => handleSelectNavTab(item.key)}
+                className={`relative min-h-[50px] sm:min-h-[54px] px-1 flex flex-col items-center justify-center gap-0.5 rounded-full transition-colors ${
                   active
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    ? 'text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
+                {active && (
+                  <motion.span
+                    layoutId="liquidGlassDockLens"
+                    transition={SPRING_LENS}
+                    className="liquid-glass-lens absolute inset-0 rounded-full"
+                    aria-hidden="true"
+                  />
+                )}
                 <Icon
-                  className={`w-4 h-4 shrink-0 ${active ? 'text-[#FB923C]' : 'text-slate-400'}`}
+                  className={`relative z-10 w-[18px] h-[18px] sm:w-[19px] sm:h-[19px] transition-all ${
+                    active ? 'text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.48)]' : ''
+                  }`}
                   aria-hidden="true"
                 />
-                <span>{item[profile.language]}</span>
-              </button>
+                <span
+                  className={`relative z-10 text-[10px] sm:text-[11px] font-medium whitespace-nowrap leading-none tracking-tight ${
+                    active ? 'text-white font-semibold' : ''
+                  }`}
+                >
+                  {item[profile.language]}
+                </span>
+              </motion.button>
             );
           })}
-        </nav>
-
-        {/* Bottom Athlete Baseline & Cloud Sync Controls */}
-        <div className="p-4 border-t border-slate-200 space-y-3">
-          <div className="text-xs font-mono text-slate-500 space-y-1 tabular-nums">
-            <div className="text-slate-900 font-semibold">
-              {profile.heightCm} cm · {profile.currentWeightKg.toFixed(1)} → {profile.targetWeightKg} kg
-            </div>
-            <div>
-              {isZh ? '目标摸高' : 'Target'}: {profile.targetTouchCm} cm · 2027.02.15
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleToggleLanguage}
-              className="px-2.5 py-2 text-xs font-mono font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
-            >
-              {isZh ? 'EN' : '中文'}
-            </button>
-
-            {user ? (
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
-              >
-                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{syncing ? (isZh ? '同步中...' : 'Syncing') : isZh ? '退出云同步' : 'Sign Out'}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-900 border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
-              >
-                <Cloud className="w-3.5 h-3.5 text-[#EA580C]" aria-hidden="true" />
-                <span>{isZh ? 'Google 云同步' : 'Cloud Sync'}</span>
-              </button>
-            )}
-          </div>
         </div>
-      </aside>
-
-      {/* Main Column */}
-      <div className="flex-1 lg:pl-[248px] flex flex-col min-w-0">
-        {/* Top Bar — single-row, compact on mobile */}
-        <header className="sticky top-0 z-20 h-14 lg:h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="lg:hidden font-display text-xl font-bold text-slate-900 whitespace-nowrap shrink-0">
-              Rimline
-            </span>
-            <span className="hidden lg:inline text-sm font-semibold text-slate-900 truncate">
-              {pageHeading}
-            </span>
-            <span className="hidden sm:inline text-xs font-mono text-slate-400" aria-hidden="true">
-              /
-            </span>
-            <span className="hidden sm:inline text-xs font-mono text-slate-500 truncate tabular-nums">
-              {isZh
-                ? `阶段 ${selectedPhase} · 1.20 前健身房与球场分离`
-                : `Phase ${selectedPhase} · Gym & Court Separated`}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleLanguage}
-              className="lg:hidden px-2.5 py-1.5 text-xs font-mono text-slate-700 bg-slate-100 rounded-md whitespace-nowrap shrink-0 min-h-[36px]"
-            >
-              {isZh ? 'EN' : '中文'}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleStartGymSession(selectedPhase, selectedGymDay, selectedWaveIndex)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
-            >
-              <Play className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{isZh ? '进房打卡' : 'Start Gym'}</span>
-            </button>
-          </div>
-        </header>
-
-        {/* Main Workspace Canvas */}
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24 lg:pb-12">
-          {activeTab === 'overview' && (
-            <OverviewView
-              profile={profile}
-              selectedPhase={selectedPhase}
-              workoutLogs={workoutLogs}
-              shootingLogs={shootingLogs}
-              metricLogs={metricLogs}
-              recoveryLogs={recoveryLogs}
-              customGymPlans={customGymPlans}
-              onStartGymSession={handleStartGymSession}
-              onOpenGymPlan={handleOpenGymPlan}
-              onOpenCourtHub={() => {
-                setActiveTab('courtHub');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              onOpenProgress={() => {
-                setActiveTab('progress');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-            />
-          )}
-
-          {activeTab === 'gymPlan' && (
-            <GymPlanView
-              profile={profile}
-              selectedPhase={selectedPhase}
-              selectedGymDay={selectedGymDay}
-              selectedWaveIndex={selectedWaveIndex}
-              workoutLogs={workoutLogs}
-              customGymPlans={customGymPlans}
-              onSelectPhase={setSelectedPhase}
-              onSelectGymDay={setSelectedGymDay}
-              onSelectWaveIndex={setSelectedWaveIndex}
-              onStartGymSession={handleStartGymSession}
-              onSaveCustomPlan={handleSaveCustomPlan}
-              onResetCustomPlan={handleResetCustomPlan}
-            />
-          )}
-
-          {activeTab === 'gymSession' && (
-            <GymSessionView
-              profile={profile}
-              phaseNumber={selectedPhase}
-              dayKey={selectedGymDay}
-              waveIndex={selectedWaveIndex}
-              customGymPlans={customGymPlans}
-              onChangeSelection={(phase, day, waveIdx) => {
-                setSelectedPhase(phase);
-                setSelectedGymDay(day);
-                if (waveIdx !== undefined) setSelectedWaveIndex(waveIdx);
-              }}
-              onSaveCustomPlan={handleSaveCustomPlan}
-              onResetCustomPlan={handleResetCustomPlan}
-              onSaveWorkout={handleSaveWorkout}
-            />
-          )}
-
-          {activeTab === 'courtHub' && (
-            <CourtHubView
-              profile={profile}
-              selectedPhase={selectedPhase}
-              workoutLogs={workoutLogs}
-              onSaveCourtWorkout={(log) => handleSaveWorkout(log)}
-              onSaveShooting={handleSaveShooting}
-            />
-          )}
-
-          {activeTab === 'progress' && (
-            <ProgressRehabView
-              profile={profile}
-              selectedPhase={selectedPhase}
-              workoutLogs={workoutLogs}
-              shootingLogs={shootingLogs}
-              metricLogs={metricLogs}
-              recoveryLogs={recoveryLogs}
-              customGymPlans={customGymPlans}
-              onUpdateStandingReach={handleUpdateStandingReach}
-              onSaveMetric={handleSaveMetric}
-              onSaveRecovery={handleSaveRecovery}
-              onDeleteLog={handleDeleteLog}
-            />
-          )}
-        </main>
-      </div>
-
-      {/* Mobile Bottom Tab Navigation (h-14 = 56px) */}
-      <nav
-        aria-label={isZh ? '移动端底部导航' : 'Mobile Navigation'}
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center"
-      >
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.key;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => {
-                setActiveTab(item.key);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                active ? 'text-[#EA580C]' : 'text-slate-500'
-              }`}
-            >
-              <Icon className="w-4 h-4" aria-hidden="true" />
-              <span className="text-[10px] font-medium whitespace-nowrap">
-                {item[profile.language]}
-              </span>
-            </button>
-          );
-        })}
       </nav>
 
-      {/* Subtle Toast Confirmation */}
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-18 lg:bottom-6 right-4 lg:right-6 z-50 bg-slate-900 text-white text-xs font-medium px-4 py-3 rounded-lg shadow-lg max-w-sm"
-        >
-          {toast}
-        </div>
-      )}
+      {/* Zero-Friction Spatial Frosted Glass Bottom Drawer */}
+      <SpatialQuickLogDrawer
+        open={quickDrawer.open}
+        initialMode={quickDrawer.mode}
+        profile={profile}
+        selectedPhase={selectedPhase}
+        latestMetric={metricLogs[0]}
+        latestRecovery={recoveryLogs[0]}
+        onClose={() => setQuickDrawer((prev) => ({ ...prev, open: false }))}
+        onSaveWorkout={(entry, feedback) => handleSaveWorkout(entry, feedback)}
+        onSaveMetric={handleSaveMetric}
+        onSaveRecovery={handleSaveRecovery}
+      />
+
+      {/* Spring-Animated Liquid Glass Status Toast */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            key={toast}
+            role="status"
+            aria-live="polite"
+            initial={{ opacity: 0, y: 18, scale: 0.92 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.94 }}
+            transition={SPRING_SHEET}
+            className="liquid-glass-popover fixed bottom-24 left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-6 z-50 text-zinc-50 text-xs font-medium px-4 py-3 rounded-2xl w-[calc(100%-32px)] sm:w-auto sm:max-w-sm flex items-start gap-2.5"
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <span className="leading-relaxed">{toast}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -719,7 +1092,9 @@ function RimlineShell() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <RimlineShell />
+      <MotionConfig reducedMotion="user">
+        <RimlineShell />
+      </MotionConfig>
     </ErrorBoundary>
   );
 }

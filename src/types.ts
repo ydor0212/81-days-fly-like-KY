@@ -29,6 +29,17 @@ export interface AthleteProfile {
   sprintCapPct: number;
 }
 
+export interface LoggedDrillItem {
+  drillId: string;
+  name: string;
+  sectionLabel: string;
+  reps: string;
+  loadKg: number;
+  completedSets: number;
+  totalSets: number;
+  setStates: boolean[];
+}
+
 export interface WorkoutLog {
   id: string;
   ownerId: string;
@@ -43,6 +54,12 @@ export interface WorkoutLog {
   painScore: number;
   topLoadKg: number;
   notes: string;
+  source?: 'gym' | 'court';
+  phaseNumber?: PhaseNumber;
+  waveIndex?: number;
+  moduleId?: string;
+  rirEstimate?: number;
+  drills?: LoggedDrillItem[];
 }
 
 export interface ShootingLog {

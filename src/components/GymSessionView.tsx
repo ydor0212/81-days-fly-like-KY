@@ -1,16 +1,17 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  Calendar,
   Check,
+  CheckCheck,
+  Clock,
   Minus,
-  Pause,
-  Play,
   Plus,
-  RotateCcw,
   Save,
-  Timer,
   Trash2,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import {
   type AthleteProfile,
@@ -18,6 +19,7 @@ import {
   type CustomGymPlanOverride,
   type GymDayKey,
   type GymDrillItem,
+  type LoggedDrillItem,
   type PhaseNumber,
   type WorkoutLog,
   clampNumber,
@@ -33,6 +35,8 @@ import {
   estimateComposite1Rm,
   resolveCustomizedGymSession,
 } from '../utils/performanceModel';
+import { RestTimerCard } from './RestTimerCard';
+import { RollingNumber } from './RollingNumber';
 import { mapDrillToExercise } from '../pose/drill-mapper';
 
 const PoseTrackerModal = lazy(() => import('./PoseTrackerModal'));
@@ -51,12 +55,17 @@ interface GymSessionViewProps {
   dayKey: GymDayKey;
   waveIndex: number;
   customGymPlans: CustomGymPlanMap;
+  targetDate?: string | null;
+  editingLog?: WorkoutLog | null;
+  onCancelEditing?: () => void;
+  onViewInTimeline?: (isoDate: string) => void;
   onChangeSelection: (phase: PhaseNumber, day: GymDayKey, waveIndex?: number) => void;
   onSaveCustomPlan: (override: CustomGymPlanOverride) => Promise<void>;
   onResetCustomPlan: (phase: PhaseNumber, day: GymDayKey) => Promise<void>;
   onSaveWorkout: (
     log: Omit<WorkoutLog, 'id' | 'ownerId'>,
     feedback?: WorkoutFeedbackPayload,
+    editingId?: string,
   ) => Promise<void>;
 }
 
@@ -72,12 +81,30 @@ function parseFirstRepNumber(repsStr: string): number {
   return m ? clampNumber(Number(m[0]), 1, 15) : 4;
 }
 
+function getRelativeIsoDate(daysOffset: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  return formatIsoDate(d);
+}
+
+function stripTelemetryTags(notes: string): string {
+  return notes
+    .replace(/\[(?:e1RM|STR|PLYO|REHAB|CUSTOM)[^\]]*\]/g, '')
+    .replace(/^(?:余力\d+次|接近力竭)\/(?:起立轻快|掉速停组)\s*·?\s*/, '')
+    .replace(/^[\s·]+/, '')
+    .trim();
+}
+
 export function GymSessionView({
   profile,
   phaseNumber,
   dayKey,
   waveIndex,
   customGymPlans,
+  targetDate,
+  editingLog,
+  onCancelEditing,
+  onViewInTimeline,
   onChangeSelection,
   onSaveCustomPlan,
   onResetCustomPlan,
@@ -90,16 +117,24 @@ export function GymSessionView({
     customGymPlans,
   );
 
-  const [sessionDate, setSessionDate] = useState(formatIsoDate(new Date()));
+  // Default to post-workout logging mode so checking sets never interrupts with countdowns
+  const [checkInMode, setCheckInMode] = useState<'post' | 'live'>('post');
+  const [sessionDate, setSessionDate] = useState(
+    editingLog?.date ?? targetDate ?? formatIsoDate(new Date()),
+  );
   const [completedMap, setCompletedMap] = useState<Record<string, boolean[]>>({});
   const [loadMap, setLoadMap] = useState<Record<string, number>>({});
-  const [durationMin, setDurationMin] = useState<number>(session.durationMin);
-  const [rpe, setRpe] = useState<number>(8);
-  const [rirEstimate, setRirEstimate] = useState<number>(2);
-  const [painScore, setPainScore] = useState<number>(1);
+  const [durationMin, setDurationMin] = useState<number>(
+    editingLog?.durationMin ?? session.durationMin,
+  );
+  const [rpe, setRpe] = useState<number>(editingLog?.rpe ?? 8);
+  const [rirEstimate, setRirEstimate] = useState<number>(editingLog?.rirEstimate ?? 2);
+  const [painScore, setPainScore] = useState<number>(editingLog?.painScore ?? 1);
   const [keptRir, setKeptRir] = useState<boolean>(true);
   const [velocityCrisp, setVelocityCrisp] = useState<boolean>(true);
-  const [notes, setNotes] = useState<string>('');
+  const [notes, setNotes] = useState<string>(
+    editingLog ? stripTelemetryTags(editingLog.notes) : '',
+  );
   const [poseTarget, setPoseTarget] = useState<{
     drillId: string;
     name: string;
@@ -107,6 +142,7 @@ export function GymSessionView({
     exerciseId: 'squat';
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
 
   // Quick inline custom exercise adder inside session runner
   const [showQuickAdd, setShowQuickAdd] = useState(false);
@@ -122,6 +158,21 @@ export function GymSessionView({
   const [timerRunning, setTimerRunning] = useState<boolean>(false);
 
   const drillSignature = session.drills.map((d) => `${d.id}:${d.sets}:${d.defaultLoadKg ?? ''}`).join('|');
+
+  useEffect(() => {
+    if (editingLog) {
+      setSessionDate(editingLog.date);
+      setDurationMin(editingLog.durationMin);
+      setRpe(editingLog.rpe);
+      setRirEstimate(editingLog.rirEstimate ?? 2);
+      setPainScore(editingLog.painScore);
+      setNotes(stripTelemetryTags(editingLog.notes));
+      setCheckInMode('post');
+    } else if (targetDate) {
+      setSessionDate(targetDate);
+      setCheckInMode('post');
+    }
+  }, [editingLog?.id, targetDate]);
 
   useEffect(() => {
     setCompletedMap((prev) => {
@@ -146,20 +197,39 @@ export function GymSessionView({
   useEffect(() => {
     const nextChecked: Record<string, boolean[]> = {};
     const nextLoads: Record<string, number> = {};
+    const savedDrillMap = new Map<string, LoggedDrillItem>();
+    if (editingLog?.drills) {
+      editingLog.drills.forEach((item) => {
+        savedDrillMap.set(item.drillId, item);
+      });
+    }
+
     session.drills.forEach((d) => {
-      nextChecked[d.id] = Array.from({ length: d.sets }, () => false);
-      if (d.defaultLoadKg !== undefined) {
-        nextLoads[d.id] = d.defaultLoadKg;
+      const saved = savedDrillMap.get(d.id);
+      if (saved) {
+        nextChecked[d.id] = Array.from({ length: d.sets }, (_, i) => Boolean(saved.setStates[i]));
+        if (saved.loadKg > 0) {
+          nextLoads[d.id] = saved.loadKg;
+        } else if (d.defaultLoadKg !== undefined) {
+          nextLoads[d.id] = d.defaultLoadKg;
+        }
+      } else {
+        nextChecked[d.id] = Array.from({ length: d.sets }, () => false);
+        if (d.defaultLoadKg !== undefined) {
+          nextLoads[d.id] = d.defaultLoadKg;
+        }
       }
     });
     setCompletedMap(nextChecked);
     setLoadMap(nextLoads);
-    setDurationMin(session.durationMin);
+    if (!editingLog) {
+      setDurationMin(session.durationMin);
+    }
     const defaultRest = session.isFrenchContrast ? 15 : 180;
     setTimerPreset(defaultRest);
     setTimerLeft(defaultRest);
     setTimerRunning(false);
-  }, [phaseNumber, dayKey, waveIndex]);
+  }, [phaseNumber, dayKey, waveIndex, editingLog?.id]);
 
   useEffect(() => {
     if (!timerRunning) return;
@@ -183,6 +253,14 @@ export function GymSessionView({
     addedDrills: override?.addedDrills ? [...override.addedDrills] : [],
     updatedAtIso: new Date().toISOString(),
   });
+
+  const handleAdjustLoad = (drillId: string, defaultLoadKg: number | undefined, delta: number) => {
+    setLoadMap((prev) => {
+      const base = prev[drillId] ?? defaultLoadKg ?? 0;
+      const nextVal = clampNumber(Math.round((base + delta) * 2) / 2, 0, 300);
+      return { ...prev, [drillId]: nextVal };
+    });
+  };
 
   const handleAdjustSetsInline = async (drill: GymDrillItem, delta: number) => {
     const nextSets = clampNumber(drill.sets + delta, 1, 12);
@@ -309,7 +387,7 @@ export function GymSessionView({
       const current = prev[drillId] ? [...prev[drillId]] : [];
       const nextVal = !current[setIndex];
       current[setIndex] = nextVal;
-      if (nextVal) {
+      if (nextVal && checkInMode === 'live') {
         setTimerPreset(restSeconds);
         setTimerLeft(restSeconds);
         setTimerRunning(true);
@@ -343,10 +421,47 @@ export function GymSessionView({
     setPoseTarget(null);
   };
 
+  const toggleAllSetsForDrill = (drillId: string, setCount: number) => {
+    setCompletedMap((prev) => {
+      const current = prev[drillId] ?? Array.from({ length: setCount }, () => false);
+      const shouldCheckAll = !current.every(Boolean);
+      return {
+        ...prev,
+        [drillId]: Array.from({ length: setCount }, () => shouldCheckAll),
+      };
+    });
+  };
+
+  const handleToggleAllSessionSets = () => {
+    const shouldCheckAll = completedSets < totalSets;
+    const nextMap: Record<string, boolean[]> = {};
+    session.drills.forEach((d) => {
+      nextMap[d.id] = Array.from({ length: d.sets }, () => shouldCheckAll);
+    });
+    setCompletedMap(nextMap);
+  };
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      const loads = Object.values(loadMap).filter((n) => Number.isFinite(n) && n > 0);
+      const drillsSnapshot: LoggedDrillItem[] = session.drills.map((d) => {
+        const rawStates = completedMap[d.id] ?? [];
+        const setStates = Array.from({ length: d.sets }, (_, i) => Boolean(rawStates[i]));
+        const doneCount = setStates.filter(Boolean).length;
+        const loadVal = loadMap[d.id] ?? d.defaultLoadKg ?? 0;
+        return {
+          drillId: d.id,
+          name: d.name[profile.language],
+          sectionLabel: d.sectionLabel[profile.language],
+          reps: d.reps,
+          loadKg: clampNumber(Number(loadVal || 0), 0, 300),
+          completedSets: doneCount,
+          totalSets: d.sets,
+          setStates,
+        };
+      });
+
+      const loads = drillsSnapshot.map((d) => d.loadKg).filter((n) => Number.isFinite(n) && n > 0);
       const topLoadKg = loads.length > 0 ? Math.max(...loads) : 0;
       const phaseObj = GYM_PHASES.find((p) => p.phaseNumber === phaseNumber) ?? GYM_PHASES[0];
       const mappedWeek =
@@ -385,6 +500,11 @@ export function GymSessionView({
           painScore,
           topLoadKg,
           notes: mergedNotes,
+          source: 'gym',
+          phaseNumber,
+          waveIndex: dayKey === 'tue' ? waveIndex : undefined,
+          rirEstimate,
+          drills: drillsSnapshot,
         },
         {
           est1RmKg: liveEst1Rm,
@@ -393,48 +513,118 @@ export function GymSessionView({
           plyoSetsDone,
           rehabSetsDone,
         },
+        editingLog?.id,
       );
-      setNotes('');
+      if (!editingLog) {
+        setNotes('');
+      }
+      setJustSaved(true);
+      window.setTimeout(() => setJustSaved(false), 2400);
     } finally {
       setSaving(false);
     }
   };
 
-  const formatTimer = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  };
-
-  const timerRatio = timerPreset > 0 ? timerLeft / timerPreset : 0;
-  const ringCircumference = 2 * Math.PI * 34;
-
   return (
-    <div className="space-y-8">
+    <div className="space-y-7">
+      {/* Editing Existing Training Day Banner */}
+      <AnimatePresence initial={false}>
+        {editingLog && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            className="card-spotlight text-white rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="space-y-0.5 text-xs">
+              <div className="font-mono text-white font-semibold">
+                {isZh ? `正在修改历史训练日 · ${editingLog.date}` : `Editing Logged Day · ${editingLog.date}`}
+              </div>
+              <div className="text-zinc-400">
+                {isZh
+                  ? '修改任意动作负重、每组勾选或备注后点击保存，将直接更新该日档案，不会重复生成多条记录。'
+                  : 'Update any load, set checkmarks, or notes and save to update this training day in place.'}
+              </div>
+            </div>
+            {onCancelEditing && (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.95 }}
+                onClick={onCancelEditing}
+                className="btn-glass inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap shrink-0 min-h-[38px]"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isZh ? '退出编辑' : 'Cancel Edit'}</span>
+              </motion.button>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Header & Selector Bar */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <section className="card-lab rounded-2xl p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-[#EA580C] font-semibold">
-              <span>{isZh ? '纯健身房实操打卡（支持临场增减动作与组数）' : 'Pure Gym Session Runner (Live Customization)'}</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-zinc-300 font-semibold">
+              <span>
+                {checkInMode === 'post'
+                  ? isZh
+                    ? '练后补录模式 · 随时回填具体动作与负重'
+                    : 'Post-Workout Log · Fast Retroactive Check-In'
+                  : isZh
+                  ? '实时带练模式 · 勾组自动启动组间计时'
+                  : 'Live Session Mode · Auto Rest Timer'}
+              </span>
               {isCustomized && (
                 <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-slate-900">{isZh ? '已载入个性化课表' : 'Custom Plan Active'}</span>
+                  <span className="text-white/25" aria-hidden="true">·</span>
+                  <span className="text-emerald-400">{isZh ? '已载入个性化课表' : 'Custom Plan Active'}</span>
                 </>
               )}
             </div>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
               {session.title[profile.language]}
             </h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Post-Workout vs Live Mode Toggle */}
+            <div className="inline-flex items-center p-1 bg-white/[0.06] border border-white/10 rounded-xl">
+              {(
+                [
+                  { key: 'post', zh: '练后补录', en: 'Post-Log' },
+                  { key: 'live', zh: '实时带练', en: 'Live' },
+                ] as const
+              ).map((m) => {
+                const active = checkInMode === m.key;
+                return (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => setCheckInMode(m.key)}
+                    className={`relative px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
+                      active ? 'text-black font-semibold' : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="gymModeTab"
+                        transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                        className="absolute inset-0 bg-white rounded-lg shadow-xs"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="relative z-10">{m[profile.language]}</span>
+                  </button>
+                );
+              })}
+            </div>
+
             <select
               aria-label={isZh ? '选择阶段' : 'Select phase'}
               value={phaseNumber}
               onChange={(e) => onChangeSelection(Number(e.target.value) as PhaseNumber, dayKey)}
-              className="px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 min-h-[40px]"
+              className="input-glass px-3 py-2 text-xs font-mono rounded-xl min-h-[40px]"
             >
               {GYM_PHASES.map((p) => (
                 <option key={p.phaseNumber} value={p.phaseNumber}>
@@ -443,21 +633,33 @@ export function GymSessionView({
               ))}
             </select>
 
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {GYM_DAY_OPTIONS.map((d) => (
-                <button
-                  key={d.key}
-                  type="button"
-                  onClick={() => onChangeSelection(phaseNumber, d.key)}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    d.key === dayKey
-                      ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {d[profile.language]}
-                </button>
-              ))}
+            <div className="flex items-center gap-1 p-1 bg-white/[0.06] border border-white/10 rounded-xl">
+              {GYM_DAY_OPTIONS.map((d) => {
+                const active = d.key === dayKey;
+                return (
+                  <motion.button
+                    key={d.key}
+                    type="button"
+                    whileTap={{ scale: 0.95 }}
+                    onClick={() => onChangeSelection(phaseNumber, d.key)}
+                    className={`relative px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
+                      active
+                        ? 'text-black font-semibold'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="gymSessionDayTab"
+                        transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                        className="absolute inset-0 bg-white rounded-lg shadow-xs"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="relative z-10">{d[profile.language]}</span>
+                  </motion.button>
+                );
+              })}
             </div>
 
             {dayKey === 'tue' && (
@@ -469,7 +671,7 @@ export function GymSessionView({
                   const w = TUESDAY_WAVE_SQUATS.find((item) => item.sessionIndex === idx);
                   onChangeSelection(w?.phaseNumber ?? phaseNumber, 'tue', idx);
                 }}
-                className="px-3 py-2 text-xs font-mono bg-slate-900 text-white rounded-lg min-h-[40px]"
+                className="input-glass px-3 py-2 text-xs font-mono rounded-xl min-h-[40px] border-white/25"
               >
                 {TUESDAY_WAVE_SQUATS.map((w) => (
                   <option key={w.sessionIndex} value={w.sessionIndex}>
@@ -481,268 +683,438 @@ export function GymSessionView({
           </div>
         </div>
 
+        {/* Prominent Retroactive Training Date Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/10">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-mono text-zinc-400 font-semibold">
+              <Calendar className="w-3.5 h-3.5 text-white" aria-hidden="true" />
+              <span>{isZh ? '训练日期：' : 'Date:'}</span>
+            </span>
+            <input
+              type="date"
+              aria-label={isZh ? '选择训练日期' : 'Select workout date'}
+              value={sessionDate}
+              onChange={(e) => setSessionDate(e.target.value)}
+              className="input-glass px-2.5 py-1.5 text-xs font-mono rounded-xl min-h-[36px]"
+            />
+            {(
+              [
+                { offset: 0, zh: '今天', en: 'Today' },
+                { offset: -1, zh: '昨天', en: 'Yesterday' },
+                { offset: -2, zh: '前天', en: '2d Ago' },
+              ] as const
+            ).map((chip) => {
+              const targetIso = getRelativeIsoDate(chip.offset);
+              const active = sessionDate === targetIso;
+              return (
+                <motion.button
+                  key={chip.offset}
+                  type="button"
+                  whileTap={{ scale: 0.94 }}
+                  onClick={() => setSessionDate(targetIso)}
+                  className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
+                    active
+                      ? 'bg-white text-black border-white font-semibold'
+                      : 'btn-glass text-zinc-300'
+                  }`}
+                >
+                  {chip[profile.language]}
+                </motion.button>
+              );
+            })}
+          </div>
+
+          {onViewInTimeline && (
+            <button
+              type="button"
+              onClick={() => onViewInTimeline(sessionDate)}
+              className="inline-flex items-center gap-1.5 text-xs font-mono text-zinc-400 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{isZh ? '在时间轴查看此日档案 →' : 'View in Timeline →'}</span>
+            </button>
+          )}
+        </div>
+
         {/* Progress Bar + Live e1RM Preview */}
-        <div className="space-y-1.5 pt-2 border-t border-slate-200">
+        <div className="space-y-2 pt-3 border-t border-white/10">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
-            <span className="text-slate-600">{isZh ? '本次进房完成进度' : 'Gym Set Progress'}</span>
-            <div className="flex items-center gap-4">
+            <span className="text-zinc-400">{isZh ? '本次进房完成进度' : 'Gym Set Progress'}</span>
+            <div className="flex flex-wrap items-center gap-4">
               {liveEst1Rm !== null && (
-                <span className="text-[#EA580C] font-semibold inline-flex items-center gap-1">
-                  <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
-                  {isZh ? `本课推算深蹲 1RM ≈ ${liveEst1Rm} kg` : `Est. 1RM ≈ ${liveEst1Rm} kg`}
+                <span className="text-white font-semibold inline-flex items-center gap-1.5">
+                  <TrendingUp className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>{isZh ? '本课推算深蹲 1RM ≈' : 'Est. 1RM ≈'}</span>
+                  <RollingNumber value={liveEst1Rm} decimals={1} suffix=" kg" duration={0.45} />
                 </span>
               )}
-              <span className="font-semibold text-slate-900">
+              <span className="font-semibold text-white">
                 {completedSets} / {totalSets} {isZh ? '组' : 'sets'} ({progressPct}%)
               </span>
             </div>
           </div>
-          <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-[#EA580C] transition-all duration-200"
-              style={{ width: `${progressPct}%` }}
+          <div className="h-2 w-full bg-white/10 rounded-full overflow-hidden">
+            <motion.div
+              className="h-full bg-gradient-to-r from-zinc-400 via-zinc-200 to-white rounded-full"
+              initial={false}
+              animate={{ width: `${progressPct}%` }}
+              transition={{ type: 'spring', stiffness: 220, damping: 28 }}
             />
           </div>
         </div>
       </section>
 
-      {/* Main Split: Drills Checklist (with live +/- sets & add/remove) + Timer & Save Panel */}
+      {/* Main Split: Drills Checklist (with live -/+ load & sets) + Dark Spotlight Timer & Save Panel */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-mono text-slate-600">
-              {isZh ? '勾选组数自动计时 · 可随时用 +/- 调组数或增删动作' : 'Tap sets to auto-time · Adjust sets or drills live'}
+        <div className="lg:col-span-7 card-lab rounded-2xl overflow-hidden">
+          <div className="px-5 py-3.5 bg-white/[0.03] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-mono text-zinc-400">
+              {checkInMode === 'post'
+                ? isZh
+                  ? '练后快录：点“全勾”快速勾选完成动作 · 保存时自动记下全部动作与负重'
+                  : 'Post-log: tap "All" per drill to check off fast · saves full breakdown'
+                : isZh
+                ? '实时带练：勾选组数自动启动组间休息计时 · 单手 +/- 调负重'
+                : 'Live mode: tap sets to auto-time · one-hand +/- load & sets'}
             </span>
             <div className="flex items-center gap-2">
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.94 }}
+                onClick={handleToggleAllSessionSets}
+                className="btn-glass inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-xl whitespace-nowrap min-h-[34px]"
+              >
+                <CheckCheck className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                <span>
+                  {completedSets >= totalSets
+                    ? isZh
+                      ? '清空勾选'
+                      : 'Clear All'
+                    : isZh
+                    ? '一键全选'
+                    : 'Check All'}
+                </span>
+              </motion.button>
               {isCustomized && (
                 <button
                   type="button"
                   onClick={() => void onResetCustomPlan(phaseNumber, dayKey)}
-                  className="text-xs font-mono text-slate-500 hover:text-slate-900 underline"
+                  className="text-xs font-mono text-zinc-400 hover:text-white underline"
                 >
                   {isZh ? '还原默认' : 'Reset'}
                 </button>
               )}
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.94 }}
                 onClick={() => setShowQuickAdd((v) => !v)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-black bg-white hover:bg-zinc-200 rounded-xl whitespace-nowrap min-h-[34px] transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{isZh ? '加自定义动作' : 'Add Drill'}</span>
-              </button>
+              </motion.button>
             </div>
           </div>
 
-          {showQuickAdd && (
-            <form
-              onSubmit={handleQuickAddSubmit}
-              className="p-5 bg-slate-50/80 border-b border-slate-200 space-y-3 text-xs"
-            >
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <input
-                  type="text"
-                  required
-                  maxLength={80}
-                  value={quickName}
-                  onChange={(e) => setQuickName(e.target.value)}
-                  placeholder={isZh ? '输入动作名（如 腿举机 / 箱式深蹲）' : 'Exercise name...'}
-                  className="col-span-2 px-3 py-2 bg-white border border-slate-200 rounded-lg text-slate-900"
-                />
-                <select
-                  value={quickSection}
-                  onChange={(e) => setQuickSection(e.target.value as GymDrillItem['section'])}
-                  className="px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-slate-900"
-                >
-                  <option value="main">{isZh ? '主项力量' : 'Strength'}</option>
-                  <option value="contrast">{isZh ? '爆发增强式' : 'Plyo'}</option>
-                  <option value="rehab">{isZh ? '离心康复' : 'Rehab'}</option>
-                  <option value="accessory">{isZh ? '辅助/上肢' : 'Accessory'}</option>
-                </select>
-                <input
-                  type="number"
-                  min={0}
-                  max={300}
-                  step={2.5}
-                  value={quickLoad}
-                  onChange={(e) => setQuickLoad(e.target.value)}
-                  placeholder={isZh ? '负重 kg' : 'Load kg'}
-                  className="px-2.5 py-2 font-mono bg-white border border-slate-200 rounded-lg text-slate-900"
-                />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <label className="inline-flex items-center gap-1.5 text-slate-600">
-                    <span>{isZh ? '组数' : 'Sets'}</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={12}
-                      value={quickSets}
-                      onChange={(e) => setQuickSets(Number(e.target.value))}
-                      className="w-14 px-2 py-1.5 font-mono bg-white border border-slate-200 rounded-lg text-slate-900"
-                    />
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 text-slate-600">
-                    <span>{isZh ? '次数' : 'Reps'}</span>
+          <AnimatePresence initial={false}>
+            {showQuickAdd && (
+              <motion.form
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.18 }}
+                onSubmit={handleQuickAddSubmit}
+                className="overflow-hidden border-b border-white/10 bg-black/45"
+              >
+                <div className="p-5 space-y-3 text-xs">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                     <input
                       type="text"
-                      value={quickReps}
-                      onChange={(e) => setQuickReps(e.target.value)}
-                      className="w-16 px-2 py-1.5 font-mono bg-white border border-slate-200 rounded-lg text-slate-900"
+                      required
+                      maxLength={80}
+                      value={quickName}
+                      onChange={(e) => setQuickName(e.target.value)}
+                      placeholder={isZh ? '输入动作名（如 腿举机 / 箱式深蹲）' : 'Exercise name...'}
+                      className="input-glass col-span-2 px-3 py-2 rounded-xl"
                     />
-                  </label>
+                    <select
+                      value={quickSection}
+                      onChange={(e) => setQuickSection(e.target.value as GymDrillItem['section'])}
+                      className="input-glass px-2.5 py-2 rounded-xl"
+                    >
+                      <option value="main">{isZh ? '主项力量' : 'Strength'}</option>
+                      <option value="contrast">{isZh ? '爆发增强式' : 'Plyo'}</option>
+                      <option value="rehab">{isZh ? '离心康复' : 'Rehab'}</option>
+                      <option value="accessory">{isZh ? '辅助/上肢' : 'Accessory'}</option>
+                    </select>
+                    <input
+                      type="number"
+                      min={0}
+                      max={300}
+                      step={2.5}
+                      value={quickLoad}
+                      onChange={(e) => setQuickLoad(e.target.value)}
+                      placeholder={isZh ? '负重 kg' : 'Load kg'}
+                      className="input-glass px-2.5 py-2 font-mono rounded-xl"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-zinc-400">
+                        <span>{isZh ? '组数' : 'Sets'}</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={12}
+                          value={quickSets}
+                          onChange={(e) => setQuickSets(Number(e.target.value))}
+                          className="input-glass w-14 px-2 py-1.5 font-mono rounded-xl"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-zinc-400">
+                        <span>{isZh ? '次数' : 'Reps'}</span>
+                        <input
+                          type="text"
+                          value={quickReps}
+                          onChange={(e) => setQuickReps(e.target.value)}
+                          className="input-glass w-16 px-2 py-1.5 font-mono rounded-xl"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickAdd(false)}
+                        className="px-3 py-1.5 text-zinc-400 hover:text-white"
+                      >
+                        {isZh ? '取消' : 'Cancel'}
+                      </button>
+                      <motion.button
+                        type="submit"
+                        whileTap={{ scale: 0.95 }}
+                        className="btn-shimmer px-3.5 py-1.5 font-semibold text-black bg-white hover:bg-zinc-200 rounded-xl"
+                      >
+                        {isZh ? '加入本课' : 'Add'}
+                      </motion.button>
+                    </div>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowQuickAdd(false)}
-                    className="px-3 py-1.5 text-slate-600 hover:text-slate-900"
-                  >
-                    {isZh ? '取消' : 'Cancel'}
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-3.5 py-1.5 font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg"
-                  >
-                    {isZh ? '加入本课' : 'Add'}
-                  </button>
-                </div>
-              </div>
-            </form>
-          )}
+              </motion.form>
+            )}
+          </AnimatePresence>
 
-          <div className="divide-y divide-slate-200">
+          <div className="divide-y divide-white/10">
             {session.drills.map((drill, idx) => {
               const setStates =
                 completedMap[drill.id] ?? Array.from({ length: drill.sets }, () => false);
+              const allDone = setStates.length > 0 && setStates.every(Boolean);
+              const currentLoad = loadMap[drill.id] ?? drill.defaultLoadKg;
+
               return (
-                <div key={drill.id} className="p-5 sm:p-6 space-y-4">
+                <div
+                  key={drill.id}
+                  className={`p-5 sm:p-6 space-y-4 transition-colors duration-200 ${
+                    allDone ? 'bg-emerald-500/[0.06]' : ''
+                  }`}
+                >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500">
-                        <span className="text-slate-900 font-semibold">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-zinc-400">
+                        <span className="text-white font-semibold">
                           {String(idx + 1).padStart(2, '0')}.
                         </span>
-                        <span className="text-[#EA580C] font-semibold">
+                        <span className="text-zinc-200 font-semibold">
                           {drill.sectionLabel[profile.language]}
                         </span>
                         {drill.tempo && (
                           <>
-                            <span aria-hidden="true">·</span>
+                            <span className="text-white/20" aria-hidden="true">·</span>
                             <span>{isZh ? `节奏 ${drill.tempo}` : `Tempo ${drill.tempo}`}</span>
                           </>
                         )}
+                        {allDone && (
+                          <>
+                            <span className="text-white/20" aria-hidden="true">·</span>
+                            <span className="text-emerald-400 font-semibold">
+                              {isZh ? '已全部完成' : 'Completed'}
+                            </span>
+                          </>
+                        )}
                       </div>
-                      <h2 className="text-base font-semibold text-slate-900">
+                      <h2 className="text-base font-semibold text-white">
                         {drill.name[profile.language]}
                       </h2>
-                      <div className="text-xs text-slate-600">{drill.loadSpec[profile.language]}</div>
+                      <div className="text-xs text-zinc-400">{drill.loadSpec[profile.language]}</div>
                     </div>
 
+                    {/* One-Handed Tactile Load (-2.5 / +2.5 kg) & Set (- / +) Steppers */}
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {(() => {
-                        const exerciseId = mapDrillToExercise(drill.name);
-                        if (!exerciseId) {
-                          return null;
-                        }
-                        return (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPoseTarget({
-                                drillId: drill.id,
-                                name: drill.name[profile.language],
-                                target: parseFirstRepNumber(drill.reps),
-                                exerciseId,
-                              })
-                            }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-cyan-300 text-cyan-700 bg-cyan-50 hover:bg-cyan-100"
-                            title="打开 AI 姿态追踪"
-                          >
-                            <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{isZh ? 'AI 追踪' : 'AI Track'}</span>
-                          </button>
-                        );
-                      })()}
-                      <label className="flex items-center gap-1.5 text-xs font-mono text-slate-600">
-                        <span>{isZh ? '负重' : 'Load'}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={300}
-                          step={2.5}
-                          value={loadMap[drill.id] ?? drill.defaultLoadKg ?? ''}
-                          placeholder="—"
-                          onChange={(e) =>
-                            setLoadMap((prev) => ({
-                              ...prev,
-                              [drill.id]: e.target.value === '' ? 0 : Number(e.target.value),
-                            }))
+                      {checkInMode === 'live' &&
+                        (() => {
+                          const exerciseId = mapDrillToExercise(drill.name);
+                          if (!exerciseId) {
+                            return null;
                           }
-                          className="w-18 px-2 py-1.5 text-right font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900"
-                        />
-                        <span>kg</span>
-                      </label>
-
-                      <div className="inline-flex items-center border border-slate-200 rounded-lg bg-slate-50">
-                        <button
+                          return (
+                            <motion.button
+                              type="button"
+                              whileTap={{ scale: 0.92 }}
+                              onClick={() =>
+                                setPoseTarget({
+                                  drillId: drill.id,
+                                  name: drill.name[profile.language],
+                                  target: parseFirstRepNumber(drill.reps),
+                                  exerciseId,
+                                })
+                              }
+                              className="inline-flex min-h-[40px] items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-cyan-400/40 text-cyan-300 bg-cyan-400/10 hover:bg-cyan-400/20 transition-colors"
+                              title={isZh ? '打开 AI 姿态追踪' : 'Open AI pose tracking'}
+                            >
+                              <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>{isZh ? 'AI 追踪' : 'AI Track'}</span>
+                            </motion.button>
+                          );
+                        })()}
+                      <div
+                        className="inline-flex items-center border border-white/15 rounded-xl bg-white/[0.04] overflow-hidden"
+                        role="group"
+                        aria-label={isZh ? '负重微调 (kg)' : 'Load adjustment (kg)'}
+                      >
+                        <motion.button
                           type="button"
+                          whileTap={{ scale: 0.88 }}
+                          transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+                          aria-label={isZh ? '减 2.5 kg' : 'Decrease 2.5 kg'}
+                          disabled={(currentLoad ?? 0) <= 0}
+                          onClick={() => handleAdjustLoad(drill.id, drill.defaultLoadKg, -2.5)}
+                          className="min-w-[38px] min-h-[40px] flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-colors"
+                        >
+                          <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+                        </motion.button>
+                        <div className="flex items-center px-1 bg-black/40 border-x border-white/10 min-h-[40px]">
+                          <input
+                            type="number"
+                            aria-label={isZh ? '负重数值 (kg)' : 'Load kg'}
+                            min={0}
+                            max={300}
+                            step={2.5}
+                            value={currentLoad ?? ''}
+                            placeholder="—"
+                            onChange={(e) =>
+                              setLoadMap((prev) => ({
+                                ...prev,
+                                [drill.id]: e.target.value === '' ? 0 : Number(e.target.value),
+                              }))
+                            }
+                            className="w-13 py-1 text-right font-mono text-xs font-semibold tabular-nums bg-transparent text-white focus:outline-none"
+                          />
+                          <span className="pl-0.5 pr-1 text-[11px] font-mono text-zinc-500">kg</span>
+                        </div>
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.88 }}
+                          transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+                          aria-label={isZh ? '加 2.5 kg' : 'Increase 2.5 kg'}
+                          disabled={(currentLoad ?? 0) >= 300}
+                          onClick={() => handleAdjustLoad(drill.id, drill.defaultLoadKg, 2.5)}
+                          className="min-w-[38px] min-h-[40px] flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                        </motion.button>
+                      </div>
+
+                      <div className="inline-flex items-center border border-white/15 rounded-xl bg-white/[0.04] overflow-hidden">
+                        <motion.button
+                          type="button"
+                          whileTap={{ scale: 0.88 }}
+                          transition={{ type: 'spring', stiffness: 520, damping: 24 }}
                           aria-label={isZh ? '减一组' : 'Remove 1 set'}
                           disabled={drill.sets <= 1}
                           onClick={() => void handleAdjustSetsInline(drill, -1)}
-                          className="p-1.5 text-slate-600 hover:text-slate-900 disabled:opacity-35"
+                          className="min-w-[34px] min-h-[40px] flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-colors"
                         >
                           <Minus className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <span className="px-1.5 text-[11px] font-mono tabular-nums text-slate-700">
-                          {drill.sets}组
+                        </motion.button>
+                        <span className="px-2 text-[11px] font-mono font-semibold tabular-nums text-zinc-200 whitespace-nowrap">
+                          {drill.sets}{isZh ? '组' : 's'}
                         </span>
-                        <button
+                        <motion.button
                           type="button"
+                          whileTap={{ scale: 0.88 }}
+                          transition={{ type: 'spring', stiffness: 520, damping: 24 }}
                           aria-label={isZh ? '加一组' : 'Add 1 set'}
                           disabled={drill.sets >= 12}
                           onClick={() => void handleAdjustSetsInline(drill, 1)}
-                          className="p-1.5 text-slate-600 hover:text-slate-900 disabled:opacity-35"
+                          className="min-w-[34px] min-h-[40px] flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-colors"
                         >
                           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
+                        </motion.button>
                       </div>
 
-                      <button
+                      <motion.button
                         type="button"
+                        whileTap={{ scale: 0.9 }}
                         aria-label={isZh ? '移除此动作' : 'Remove exercise'}
                         onClick={() => void handleRemoveDrillInline(drill.id)}
-                        className="p-1.5 text-slate-400 hover:text-[#DC2626] rounded-md"
+                        className="min-w-[38px] min-h-[40px] flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 rounded-xl transition-colors"
                       >
                         <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      </button>
+                      </motion.button>
                     </div>
                   </div>
 
-                  <p className="text-xs text-slate-600 leading-relaxed">
+                  <p className="text-xs text-zinc-400 leading-relaxed">
                     {drill.cue[profile.language]}
                   </p>
 
+                  {/* Spring-Tap Set Check-In Buttons + Per-Drill Fast Check-All */}
                   <div className="flex flex-wrap items-center gap-2">
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.93 }}
+                      transition={{ type: 'spring', stiffness: 500, damping: 24 }}
+                      onClick={() => toggleAllSetsForDrill(drill.id, drill.sets)}
+                      className={`inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors min-h-[44px] whitespace-nowrap select-none ${
+                        allDone
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
+                          : 'btn-glass text-zinc-300'
+                      }`}
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{allDone ? (isZh ? '已全勾' : 'All Done') : isZh ? '全勾' : 'All'}</span>
+                    </motion.button>
+
                     {setStates.map((checked, sIdx) => (
-                      <button
+                      <motion.button
                         key={sIdx}
                         type="button"
+                        whileTap={{ scale: 0.93 }}
+                        transition={{ type: 'spring', stiffness: 500, damping: 24 }}
                         onClick={() => toggleSet(drill.id, sIdx, drill.restSeconds)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-mono border transition-colors min-h-[44px] whitespace-nowrap ${
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-mono border transition-all duration-150 min-h-[44px] whitespace-nowrap select-none ${
                           checked
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-white text-black border-white font-semibold shadow-[0_8px_20px_-8px_rgba(255,255,255,0.48)]'
+                            : 'bg-white/[0.05] text-zinc-300 border-white/12 hover:border-white/30 hover:bg-white/[0.1] hover:text-white'
                         }`}
                       >
-                        {checked && (
-                          <Check className="w-3.5 h-3.5 text-[#4ADE80]" aria-hidden="true" />
-                        )}
+                        <AnimatePresence mode="popLayout" initial={false}>
+                          {checked && (
+                            <motion.span
+                              key="chk"
+                              initial={{ scale: 0.3, opacity: 0, rotate: -20 }}
+                              animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                              exit={{ scale: 0.4, opacity: 0 }}
+                              transition={{ type: 'spring', stiffness: 520, damping: 22 }}
+                              className="inline-flex items-center justify-center"
+                            >
+                              <Check className="w-3.5 h-3.5 text-emerald-600 stroke-[2.8]" aria-hidden="true" />
+                            </motion.span>
+                          )}
+                        </AnimatePresence>
                         <span>
                           {isZh ? `第 ${sIdx + 1} 组` : `Set ${sIdx + 1}`} · {drill.reps}
                         </span>
-                      </button>
+                      </motion.button>
                     ))}
                   </div>
                 </div>
@@ -751,135 +1123,55 @@ export function GymSessionView({
           </div>
 
           {removedBaseDrills.length > 0 && (
-            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-mono text-slate-500">
+            <div className="px-5 py-3.5 bg-white/[0.02] border-t border-white/10 flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-mono text-zinc-500">
                 {isZh ? '已跳过（点此恢复）：' : 'Skipped (restore):'}
               </span>
               {removedBaseDrills.map((d) => (
-                <button
+                <motion.button
                   key={d.id}
                   type="button"
+                  whileTap={{ scale: 0.95 }}
                   onClick={() => void handleRestoreBaseInline(d.id)}
-                  className="px-2.5 py-1 bg-white border border-slate-300 rounded-md text-slate-700 hover:border-slate-900"
+                  className="btn-glass px-2.5 py-1.5 rounded-xl text-xs"
                 >
                   + {d.name[profile.language]}
-                </button>
+                </motion.button>
               ))}
             </div>
           )}
         </div>
 
-        {/* Right Column: Dual-Mode Rest Timer + Red-Line Check & Auto Feedback Save */}
-        <div className="lg:col-span-5 space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        {/* Right Column: Dark Spotlight Dual-Mode Rest Timer + Red-Line Check & Auto Feedback Save */}
+        <div className="lg:col-span-5 space-y-6 lg:sticky lg:top-20">
+          <RestTimerCard
+            isZh={isZh}
+            isFrenchContrast={Boolean(session.isFrenchContrast)}
+            timerPreset={timerPreset}
+            timerLeft={timerLeft}
+            timerRunning={timerRunning}
+            onSelectPreset={(sec) => {
+              setTimerPreset(sec);
+              setTimerLeft(sec);
+              setTimerRunning(true);
+            }}
+            onToggleRunning={() => {
+              if (!timerRunning && timerLeft === 0) {
+                setTimerLeft(timerPreset);
+                setTimerRunning(true);
+              } else {
+                setTimerRunning((r) => !r);
+              }
+            }}
+            onReset={() => {
+              setTimerRunning(false);
+              setTimerLeft(timerPreset);
+            }}
+          />
+
+          <div className="card-lab rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Timer className="w-4 h-4 text-[#EA580C]" aria-hidden="true" />
-                <h2 className="font-display text-xl font-bold text-slate-900">
-                  {isZh ? '双模式组间倒计时' : 'Dual-Mode Rest Timer'}
-                </h2>
-              </div>
-              <span className="text-xs font-mono text-slate-500">
-                {timerLeft === 0
-                  ? isZh
-                    ? '计时结束'
-                    : 'Ready'
-                  : session.isFrenchContrast
-                  ? isZh
-                    ? '15s 动作间 / 4-5m 组间'
-                    : '15s intra / 4-5m inter'
-                  : isZh
-                  ? '勾选完成组自动计时'
-                  : 'Auto-starts on check'}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-6">
-              <div className="relative w-20 h-20 shrink-0 flex items-center justify-center">
-                <svg className="w-20 h-20 -rotate-90" viewBox="0 0 80 80" aria-hidden="true">
-                  <circle cx="40" cy="40" r="34" fill="none" stroke="#E2E8F0" strokeWidth="6" />
-                  <circle
-                    cx="40"
-                    cy="40"
-                    r="34"
-                    fill="none"
-                    stroke="#EA580C"
-                    strokeWidth="6"
-                    strokeLinecap="round"
-                    strokeDasharray={ringCircumference}
-                    strokeDashoffset={ringCircumference * (1 - timerRatio)}
-                    className="transition-all duration-300"
-                  />
-                </svg>
-                <span className="absolute font-mono text-base font-bold tabular-nums text-slate-900">
-                  {formatTimer(timerLeft)}
-                </span>
-              </div>
-
-              <div className="flex-1 space-y-3">
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    { sec: 15, label: '15s (反差)' },
-                    { sec: 60, label: '60s' },
-                    { sec: 120, label: '2m' },
-                    { sec: 180, label: '3m (深蹲)' },
-                    { sec: 270, label: '4.5m (PAP)' },
-                  ].map((item) => (
-                    <button
-                      key={item.sec}
-                      type="button"
-                      onClick={() => {
-                        setTimerPreset(item.sec);
-                        setTimerLeft(item.sec);
-                        setTimerRunning(true);
-                      }}
-                      className={`px-2.5 py-1.5 text-xs font-mono rounded-md border transition-colors min-h-[36px] whitespace-nowrap ${
-                        timerPreset === item.sec
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setTimerRunning((r) => !r)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] rounded-lg transition-colors min-h-[40px] whitespace-nowrap"
-                  >
-                    {timerRunning ? (
-                      <>
-                        <Pause className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{isZh ? '暂停' : 'Pause'}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{isZh ? '开始' : 'Start'}</span>
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTimerRunning(false);
-                      setTimerLeft(timerPreset);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors min-h-[40px] whitespace-nowrap"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{isZh ? '重置' : 'Reset'}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-xl font-bold text-slate-900">
+              <h2 className="font-display text-xl font-bold text-white">
                 {isZh ? '打卡并反馈至「进度与康复」' : 'Check-In & Sync to Progress'}
               </h2>
               <input
@@ -887,24 +1179,24 @@ export function GymSessionView({
                 aria-label={isZh ? '训练日期' : 'Workout date'}
                 value={sessionDate}
                 onChange={(e) => setSessionDate(e.target.value)}
-                className="px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900"
+                className="input-glass px-2.5 py-1.5 text-xs font-mono rounded-xl"
               />
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
               <label className="space-y-1">
-                <span className="text-slate-500">{isZh ? '时长(分)' : 'Min'}</span>
+                <span className="text-zinc-400">{isZh ? '时长(分)' : 'Min'}</span>
                 <input
                   type="number"
                   min={10}
                   max={240}
                   value={durationMin}
                   onChange={(e) => setDurationMin(Number(e.target.value))}
-                  className="w-full px-2.5 py-2 font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900"
+                  className="input-glass w-full px-2.5 py-2 font-mono tabular-nums rounded-xl"
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-slate-500">RPE</span>
+                <span className="text-zinc-400">RPE</span>
                 <input
                   type="number"
                   min={1}
@@ -912,67 +1204,74 @@ export function GymSessionView({
                   step={0.5}
                   value={rpe}
                   onChange={(e) => setRpe(Number(e.target.value))}
-                  className="w-full px-2.5 py-2 font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900"
+                  className="input-glass w-full px-2.5 py-2 font-mono tabular-nums rounded-xl"
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-slate-500">{isZh ? '保留余力' : 'RIR'}</span>
+                <span className="text-zinc-400">{isZh ? '保留余力' : 'RIR'}</span>
                 <input
                   type="number"
                   min={0}
                   max={5}
                   value={rirEstimate}
                   onChange={(e) => setRirEstimate(Number(e.target.value))}
-                  className="w-full px-2.5 py-2 font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900"
+                  className="input-glass w-full px-2.5 py-2 font-mono tabular-nums rounded-xl"
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-slate-500">{isZh ? '腘绳肌痛感' : 'Pain'}</span>
+                <span className="text-zinc-400">{isZh ? '腘绳肌痛感' : 'Pain'}</span>
                 <input
                   type="number"
                   min={0}
                   max={10}
                   value={painScore}
                   onChange={(e) => setPainScore(Number(e.target.value))}
-                  className="w-full px-2.5 py-2 font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900"
+                  className="input-glass w-full px-2.5 py-2 font-mono tabular-nums rounded-xl"
                 />
               </label>
             </div>
 
-            <div className="space-y-2 pt-1 text-xs text-slate-700">
-              <label className="flex items-center gap-2.5 cursor-pointer min-h-[30px]">
+            <div className="space-y-2 pt-1 text-xs text-zinc-300">
+              <label className="flex items-center gap-2.5 cursor-pointer min-h-[34px]">
                 <input
                   type="checkbox"
                   checked={keptRir}
                   onChange={(e) => setKeptRir(e.target.checked)}
-                  className="w-4 h-4 accent-[#EA580C] rounded"
+                  className="w-4 h-4 accent-white rounded"
                 />
                 <span>{isZh ? '每组均保留 1–3 次余力（绝不做到力竭）' : 'Kept 1–3 RIR on every working set'}</span>
               </label>
-              <label className="flex items-center gap-2.5 cursor-pointer min-h-[30px]">
+              <label className="flex items-center gap-2.5 cursor-pointer min-h-[34px]">
                 <input
                   type="checkbox"
                   checked={velocityCrisp}
                   onChange={(e) => setVelocityCrisp(e.target.checked)}
-                  className="w-4 h-4 accent-[#EA580C] rounded"
+                  className="w-4 h-4 accent-white rounded"
                 />
                 <span>{isZh ? '起立速度保持轻快爆发（参与 e1RM 速度修正）' : 'Bar velocity stayed crisp (applies to e1RM)'}</span>
               </label>
             </div>
 
-            {painScore >= 2 && (
-              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC2626] flex items-start gap-2 leading-relaxed">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>
-                  {isZh
-                    ? '腘绳肌红线警报：保存后将自动把痛感反馈至「进度与康复」并下调冲刺上限，保护拉伤肌束！'
-                    : 'Hamstring Red Line: Saving will automatically alert Progress & Rehab and cap sprint velocity.'}
-                </span>
-              </div>
-            )}
+            <AnimatePresence initial={false}>
+              {painScore >= 2 && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  className="p-3.5 rounded-xl bg-red-500/12 border border-red-400/25 text-xs text-red-300 flex items-start gap-2 leading-relaxed"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" aria-hidden="true" />
+                  <span>
+                    {isZh
+                      ? '腘绳肌红线警报：保存后将自动把痛感反馈至「进度与康复」并下调冲刺上限，保护拉伤肌束！'
+                      : 'Hamstring Red Line: Saving will automatically alert Progress & Rehab and cap sprint velocity.'}
+                  </span>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             <label className="block space-y-1 text-xs">
-              <span className="text-slate-500">{isZh ? '起立速度、动作替换与腘绳肌体感备注' : 'Velocity & Feel Notes'}</span>
+              <span className="text-zinc-400">{isZh ? '起立速度、动作替换与腘绳肌体感备注' : 'Velocity & Feel Notes'}</span>
               <textarea
                 rows={2}
                 maxLength={320}
@@ -983,27 +1282,49 @@ export function GymSessionView({
                     ? '例如：105 kg 4×4 起立非常干脆，额外加了 3 组腿举机，腘绳肌零拉扯感'
                     : 'e.g., 105 kg 4×4 moved fast, added 3 sets of leg press, zero hamstring pull...'
                 }
-                className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900"
+                className="input-glass w-full px-3 py-2 text-sm rounded-xl"
               />
             </label>
 
-            <button
+            <motion.button
               type="button"
               disabled={saving}
+              whileTap={{ scale: 0.98 }}
+              transition={{ type: 'spring', stiffness: 460, damping: 26 }}
               onClick={handleSave}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-[#EA580C] hover:bg-[#C2410C] disabled:opacity-60 rounded-lg transition-colors min-h-[48px]"
+              className={`btn-shimmer w-full inline-flex items-center justify-center gap-2 px-4 py-3.5 text-sm font-semibold text-black disabled:opacity-60 rounded-xl min-h-[50px] ${
+                justSaved
+                  ? 'bg-emerald-400 hover:bg-emerald-300'
+                  : 'bg-white hover:bg-zinc-200'
+              }`}
             >
-              <Save className="w-4 h-4" aria-hidden="true" />
+              {justSaved ? (
+                <Check className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+              ) : (
+                <Save className="w-4 h-4" aria-hidden="true" />
+              )}
               <span>
                 {saving
                   ? isZh
                     ? '正在保存并更新科学预测...'
                     : 'Saving & Updating Projections...'
-                  : isZh
-                  ? '保存打卡并自动更新 1RM 与摸高预测'
-                  : 'Save & Update 1RM / Jump Forecast'}
+                  : justSaved
+                    ? isZh
+                      ? editingLog
+                        ? '训练日已更新 · 档案已同步'
+                        : '打卡已保存 · 预测已更新'
+                      : editingLog
+                        ? 'Day Updated · Archive Synced'
+                        : 'Saved · Forecast Updated'
+                    : editingLog
+                      ? isZh
+                        ? `保存修改并更新 ${sessionDate} 训练档案`
+                        : `Update Logged Day (${sessionDate})`
+                      : isZh
+                        ? `保存 ${sessionDate} 打卡并更新 1RM 与摸高预测`
+                        : `Save ${sessionDate} Log & Update Forecast`}
               </span>
-            </button>
+            </motion.button>
           </div>
         </div>
       </section>

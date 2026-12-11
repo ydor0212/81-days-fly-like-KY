@@ -41,7 +41,7 @@
     },
     "WorkoutLog": {
       "title": "WorkoutLog",
-      "description": "Completed daily training session record with set completion, load, RPE, and injury pain score.",
+      "description": "Completed daily training session record with set completion, load, RPE, injury pain score, and structured per-exercise drill breakdown.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -56,7 +56,14 @@
         "painScore": { "type": "number" },
         "topLoadKg": { "type": "number" },
         "notes": { "type": "string", "maxLength": 500 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "source": { "type": "string", "enum": ["gym", "court"] },
+        "phaseNumber": { "type": "number" },
+        "waveIndex": { "type": "number" },
+        "moduleId": { "type": "string", "maxLength": 64 },
+        "rirEstimate": { "type": "number" },
+        "drills": { "type": "array", "description": "Bounded native list (max 25) of per-exercise completed sets and loads." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "ownerId",
