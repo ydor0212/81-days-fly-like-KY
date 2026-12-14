@@ -1,4 +1,4 @@
-// @generated from workout-cool/src/shared/lib/pose/calibration.ts sha256=eca42f6cc347794ce73007d9aa1235ca96caab68f5a1ada53714275a8b1b24e8
+// @generated from workout-cool/src/shared/lib/pose/calibration.ts sha256=efc3f6c4f09947ff74a38c16ae2d951f72c8d26fdccbcd1681738b1b28c4daaf
 /**
  * User-level calibration maths (pure, zero-dependency, synced to Rimline).
  *
@@ -46,6 +46,17 @@ function median(values: number[]): number {
   return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
+function percentile(values: number[], pct: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 0) {
+    return 0;
+  }
+  const k = ((sorted.length - 1) * pct) / 100;
+  const low = Math.floor(k);
+  const high = Math.min(low + 1, sorted.length - 1);
+  return low === high ? sorted[low] : sorted[low] + (sorted[high] - sorted[low]) * (k - low);
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
@@ -80,7 +91,8 @@ export function calibrateFromSamples(input: CalibrationInput): CalibrationResult
 
   const minProminenceDeg = clamp(0.35 * span, 10, 45);
   const maxProminenceDeg = clamp(0.65 * span, 20, 75);
-  const minRepMs = clamp(Math.round(median(cycleMs) * 0.55), 450, 1500);
+  // Cycle low percentile (not the median) so a pause in one rep does not shrink the merge window.
+  const minRepMs = clamp(Math.round(percentile(cycleMs, 10) * 0.75), 450, 1500);
 
   return {
     angleDown: Math.round(angleDown * 10) / 10,

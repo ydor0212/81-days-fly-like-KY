@@ -1,10 +1,10 @@
 {
-  "schema_version": "1.1.0",
+  "schema_version": "1.2.0",
   "model": "pose_landmarker_full.task",
   "model_sha256": "4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad",
   "angle_space": "image_2d_aspect",
   "generated_by": "scripts/02_eda_angles.py",
-  "generated_at": "2026-12-11T01:03:11-08:00",
+  "generated_at": "2026-12-14T06:26:53-08:00",
   "defaults": {
     "hysteresis": 8,
     "min_visibility": 0.5,
@@ -25,7 +25,8 @@
       "envelope_ms": 8000,
       "warmup_ms": 1000,
       "min_prominence_deg": 6,
-      "max_prominence_deg": 60
+      "max_prominence_deg": 60,
+      "valley_max_deg": 180
     }
   },
   "exercises": {
@@ -87,6 +88,27 @@
             "cue_en": "Try squatting a bit deeper"
           },
           {
+            "id": "squat_thigh_parallel",
+            "view": "side",
+            "metric": "segment_horizontal_angle",
+            "segment": [
+              23,
+              25
+            ],
+            "segment_alt": [
+              24,
+              26
+            ],
+            "aggregate": "cycle_min",
+            "direction": "max_at_most",
+            "default_limit": 15,
+            "min_tolerance": 8,
+            "max_tolerance": 15,
+            "priority": 2,
+            "cue_zh": "下蹲到大腿接近平行",
+            "cue_en": "Squat until the thigh is parallel"
+          },
+          {
             "id": "squat_torso_lean",
             "view": "side",
             "metric": "segment_vertical_angle",
@@ -132,7 +154,8 @@
         "envelope_ms": 8000,
         "warmup_ms": 1000,
         "min_prominence_deg": 6,
-        "max_prominence_deg": 60
+        "max_prominence_deg": 60,
+        "valley_max_deg": 145
       },
       "calibration": {
         "split": "calib",
@@ -182,7 +205,8 @@
         "envelope_ms": 8000,
         "warmup_ms": 1000,
         "min_prominence_deg": 6,
-        "max_prominence_deg": 60
+        "max_prominence_deg": 60,
+        "valley_max_deg": 135
       },
       "calibration": {
         "split": "calib",
@@ -203,7 +227,7 @@
   },
   "sync_meta": {
     "source_path": "D:\\yanjiusheng\\environment\\gemini\\cd\\workout-pose-lab\\config\\exercise_thresholds.json",
-    "synced_at": "2026-12-11T09:04:10.977Z",
-    "source_sha256": "3732c90b05a9fa03f7e4400ca82f2a1478dc3fc1b76f7850efc37caf6e7a8dbc"
+    "synced_at": "2026-12-14T14:30:05.457Z",
+    "source_sha256": "c8f96c65f785424ad4d20568d58c1407957de073218267b6515af1d143450012"
   }
 }

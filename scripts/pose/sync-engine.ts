@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");
 
-const ENGINE_FILES = ["landmarks.ts", "angles.ts", "smoothing.ts", "counter.ts", "thresholds.ts", "calibration.ts"];
+const ENGINE_FILES = ["landmarks.ts", "angles.ts", "smoothing.ts", "counter.ts", "thresholds.ts", "calibration.ts", "form.ts"];
 const SOURCE_DIR = process.env.POSE_ENGINE_SRC ?? resolve(ROOT, "..", "workout-cool", "src", "shared", "lib", "pose");
 const TARGET_DIR = join(ROOT, "src", "pose", "engine");
 const META_FILE = join(TARGET_DIR, ".source-hashes.json");

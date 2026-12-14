@@ -4,8 +4,9 @@
     "landmarks.ts": "156862960bfd530ae6ecc61fc48fc97e5eb6b68431a96d62248be74acb81534e",
     "angles.ts": "fd691319ba3913a1a891a5b7b65b630fc324efb01531fb0d206620f24df756e4",
     "smoothing.ts": "2bf02b23a82101fab4a26c03e1f5dc2862b31358999b32df00a4f7d6215cc7c7",
-    "counter.ts": "78b4bc48a16b5b3bbc49b05955dc7fdbfba5a28c3e43054d41e348a3d4c450ae",
-    "thresholds.ts": "9579bea0e693eb17528e7b577881b2b021a9050c3858918eaac843855677d46c",
-    "calibration.ts": "eca42f6cc347794ce73007d9aa1235ca96caab68f5a1ada53714275a8b1b24e8"
+    "counter.ts": "097aebaf7bb1abc233764b25f454e20d21b7500a2eefaa01afe8312b7ca917b6",
+    "thresholds.ts": "863a319f32f3306cda8dc1d5a583edb53535a96ae33f331f9e746e5d9d9b661c",
+    "calibration.ts": "efc3f6c4f09947ff74a38c16ae2d951f72c8d26fdccbcd1681738b1b28c4daaf",
+    "form.ts": "031b0ea8b3d47a0770a8a31eecc95c530ada0b70cc0609f4539a49f1e0daaa3c"
   }
 }

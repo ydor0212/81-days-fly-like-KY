@@ -1,4 +1,4 @@
-// @generated from workout-cool/src/shared/lib/pose/thresholds.ts sha256=9579bea0e693eb17528e7b577881b2b021a9050c3858918eaac843855677d46c
+// @generated from workout-cool/src/shared/lib/pose/thresholds.ts sha256=863a319f32f3306cda8dc1d5a583edb53535a96ae33f331f9e746e5d9d9b661c
 /**
  * Threshold contract validation — ZERO third-party dependencies.
  *
@@ -33,6 +33,7 @@ export interface CountingSpec {
   warmup_ms: number;
   min_prominence_deg: number;
   max_prominence_deg: number;
+  valley_max_deg?: number;
 }
 
 export interface ExerciseConfig {
@@ -123,6 +124,7 @@ const COUNTING_KEYS = new Set([
   "warmup_ms",
   "min_prominence_deg",
   "max_prominence_deg",
+  "valley_max_deg",
 ]);
 const SYNC_META_KEYS = new Set(["source_path", "synced_at", "source_sha256"]);
 

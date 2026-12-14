@@ -190,6 +190,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
               maxMissingFrames: CONFIG.maxMissingFrames,
               minProminenceDeg: CONFIG.counting.min_prominence_deg,
               maxProminenceDeg: CONFIG.counting.max_prominence_deg,
+              valleyMaxDeg: CONFIG.counting.valley_max_deg ?? 180,
             })
           : null;
         setAutoCount(0);

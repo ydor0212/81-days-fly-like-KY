@@ -1,4 +1,4 @@
-// @generated from workout-cool/src/shared/lib/pose/counter.ts sha256=78b4bc48a16b5b3bbc49b05955dc7fdbfba5a28c3e43054d41e348a3d4c450ae
+// @generated from workout-cool/src/shared/lib/pose/counter.ts sha256=097aebaf7bb1abc233764b25f454e20d21b7500a2eefaa01afe8312b7ca917b6
 /**
  * Causal valley counter with an adaptive prominence threshold.
  * Mirrors `pose_lab/counter.py` line by line — same envelope, same state transitions.
@@ -22,6 +22,7 @@ export interface ValleyCounterOptions {
   maxMissingFrames?: number;
   minProminenceDeg?: number;
   maxProminenceDeg?: number;
+  valleyMaxDeg?: number;
 }
 
 export class ValleyCounter {
@@ -32,6 +33,7 @@ export class ValleyCounter {
   readonly maxMissingFrames: number;
   readonly minProminenceDeg: number;
   readonly maxProminenceDeg: number;
+  readonly valleyMaxDeg: number;
 
   state: CounterState = { stage: SEEK_VALLEY, reps: 0, lastRepMs: null };
 
@@ -49,11 +51,15 @@ export class ValleyCounter {
     this.maxMissingFrames = options.maxMissingFrames ?? 15;
     this.minProminenceDeg = options.minProminenceDeg ?? 6;
     this.maxProminenceDeg = options.maxProminenceDeg ?? 60;
+    this.valleyMaxDeg = options.valleyMaxDeg ?? 180;
     if (!(this.prominenceFrac > 0 && this.prominenceFrac < 1)) {
       throw new Error("prominence_frac must be in (0, 1)");
     }
     if (this.minRepMs <= 0 || this.envelopeMs <= 0 || this.warmupMs < 0) {
       throw new Error("time parameters must be positive");
+    }
+    if (!(this.valleyMaxDeg > 0 && this.valleyMaxDeg <= 180)) {
+      throw new Error("valley_max_deg must be in (0, 180]");
     }
   }
 
@@ -114,7 +120,14 @@ export class ValleyCounter {
         this.candidate = value;
         this.candidateMs = tMs;
       } else if (value >= this.candidate + prominence) {
-        this.confirmValley(tMs);
+        // Absolute valley gate (Gemini review r01): reject shallow standing wobbles but stay
+        // in SEEK_VALLEY and restart the candidate so a mid-descent pause is not swallowed.
+        if (this.candidate > this.valleyMaxDeg) {
+          this.candidate = value;
+          this.candidateMs = tMs;
+        } else {
+          this.confirmValley(tMs);
+        }
       }
     } else if (this.candidate === null || value > this.candidate) {
       this.candidate = value;
