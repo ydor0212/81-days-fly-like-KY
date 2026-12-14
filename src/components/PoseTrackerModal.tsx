@@ -10,14 +10,36 @@ import rawThresholds from "../pose/exercise-thresholds.json";
 import { angleFromTriplet, fuseJointAngles, visibilityOf } from "../pose/engine/angles";
 import { ValleyCounter } from "../pose/engine/counter";
 import { StreamingSavGol } from "../pose/engine/smoothing";
-import { parseThresholds } from "../pose/engine/thresholds";
+import { parseThresholds, type ExerciseConfig } from "../pose/engine/thresholds";
+import { applyCalibration, calibrateFromSamples, CalibrationError, parseCalibrationStore, CALIBRATION_STORAGE_KEY, type CalibrationResult } from "../pose/engine/calibration";
+import { FormEvaluator, calibrateFormLimits, type FormSpec } from "../pose/engine/form";
 
 const CONFIGS = parseThresholds(rawThresholds);
 const DEFAULT_EXERCISE = Object.keys(CONFIGS)[0] ?? "squat";
 const CONFIG = CONFIGS.squat ?? CONFIGS[DEFAULT_EXERCISE];
+const FORM_SPEC = CONFIG?.form as FormSpec | undefined;
+const FORM_LIMITS_KEY = "rimline_pose_form_limits_v1";
+const CALIBRATION_TARGET = 5;
+
+function makeCounter(cfg: ExerciseConfig): ValleyCounter {
+  return new ValleyCounter({
+    prominenceFrac: cfg.counting.prominence_frac,
+    minRepMs: cfg.counting.min_rep_ms,
+    envelopeMs: cfg.counting.envelope_ms,
+    warmupMs: cfg.counting.warmup_ms,
+    maxMissingFrames: cfg.maxMissingFrames,
+    minProminenceDeg: cfg.counting.min_prominence_deg,
+    maxProminenceDeg: cfg.counting.max_prominence_deg,
+    valleyMaxDeg: cfg.counting.valley_max_deg ?? 180,
+  });
+}
 
 type Status = "idle" | "starting" | "running" | "error";
 type Facing = "environment" | "user";
+
+function rulePriority(id: string): number {
+  return FORM_SPEC?.rules.find((rule) => rule.id === id)?.priority ?? 99;
+}
 
 export interface PoseTrackerModalProps {
   drillName: string;
@@ -44,6 +66,32 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   const audioRef = useRef<AudioFeedback | null>(null);
   const smootherRef = useRef(new StreamingSavGol());
   const counterRef = useRef<ValleyCounter | null>(null);
+  const configRef = useRef<ExerciseConfig>(CONFIG);
+  const formEvalRef = useRef<FormEvaluator | null>(null);
+  const formLimitsRef = useRef<Record<string, number>>({});
+  const calRef = useRef({
+    active: false,
+    minima: [] as number[],
+    maxima: [] as number[],
+    cycleMs: [] as number[],
+    lastRepMs: null as number | null,
+    cycleMin: Infinity,
+    cycleMax: -Infinity,
+    frames: [] as number[],
+    ruleSamples: {} as Record<string, number[]>,
+    evaluator: null as FormEvaluator | null,
+  });
+  const badgeTimerRef = useRef<number | null>(null);
+  const qualityRef = useRef({ session: {} as Record<string, number>, lastRule: null as string | null, streak: 0, lastSpeakMs: 0 });
+
+  const [calibration, setCalibration] = useState<CalibrationResult | null>(null);
+  const [badge, setBadge] = useState<string>("");
+  const [qualitySummary, setQualitySummary] = useState<string>("");
+  const [calProgress, setCalProgress] = useState<{ active: boolean; samples: number; message: string }>({
+    active: false,
+    samples: 0,
+    message: "",
+  });
 
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string>("");
@@ -109,25 +157,96 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
       // Automatic rep counting: landmarks -> joint angles -> fused -> streaming SG -> valley counter.
       const landmarks = result.landmarks?.[0];
       const counter = counterRef.current;
-      if (landmarks && counter && CONFIG) {
+      const cfg = configRef.current;
+      if (landmarks && counter && cfg) {
         const xs = landmarks.map((point) => point.x);
         const ys = landmarks.map((point) => point.y);
         const vis = landmarks.map((point) => point.visibility ?? 1);
-        const angles = CONFIG.joints.map((joint) =>
-          angleFromTriplet(xs, ys, vis, joint.triplet, width, height, CONFIG.minVisibility),
+        const angles = cfg.joints.map((joint) =>
+          angleFromTriplet(xs, ys, vis, joint.triplet, width, height, cfg.minVisibility),
         );
-        const visibilities = CONFIG.joints.map((joint) => visibilityOf(vis, joint.triplet));
+        const visibilities = cfg.joints.map((joint) => visibilityOf(vis, joint.triplet));
         const fused = fuseJointAngles(
           angles,
-          CONFIG.joints.map((joint) => joint.weight),
+          cfg.joints.map((joint) => joint.weight),
           visibilities,
-          CONFIG.minVisibility,
-          CONFIG.fusion,
+          cfg.minVisibility,
+          cfg.fusion,
         );
         const smoothed = smootherRef.current.push(fused);
+        const before = counter.state.reps;
         const next = counter.update(smoothed, timestamp);
         setAutoCount(next.reps);
         setAngle(smoothed);
+
+        // Calibration collection: 3-5 standard reps produce count params AND form baselines.
+        const cal = calRef.current;
+        if (cal.active) {
+          cal.frames.push(smoothed);
+          if (smoothed < cal.cycleMin) cal.cycleMin = smoothed;
+          if (smoothed > cal.cycleMax) cal.cycleMax = smoothed;
+          cal.evaluator?.push(xs, ys, vis, timestamp, smoothed);
+          if (next.reps > before) {
+            if (cal.lastRepMs !== null && next.lastRepMs !== null) {
+              cal.cycleMs.push(next.lastRepMs - cal.lastRepMs);
+            }
+            cal.lastRepMs = next.lastRepMs;
+            cal.minima.push(cal.cycleMin);
+            cal.maxima.push(cal.cycleMax);
+            cal.cycleMin = Infinity;
+            cal.cycleMax = -Infinity;
+            const calResults = cal.evaluator?.finishCycle() ?? [];
+            for (const res of calResults) {
+              if (!res.skipped && res.value !== null) {
+                const bucket = cal.ruleSamples[res.ruleId] ?? [];
+                bucket.push(res.value);
+                cal.ruleSamples[res.ruleId] = bucket;
+              }
+            }
+            setCalProgress({ active: true, samples: cal.minima.length, message: "" });
+            if (cal.minima.length >= CALIBRATION_TARGET) {
+              finishCalibration();
+            }
+          }
+        }
+
+        // Quality feedback: 2 s badge per violated rule, speech only after 2 consecutive
+        // violations of the same rule and at most once every 8 s.
+        const formEval = formEvalRef.current;
+        if (formEval) {
+          formEval.push(xs, ys, vis, timestamp, smoothed);
+          if (next.reps > before) {
+            const results = formEval.finishCycle();
+            const violated = results.filter((res) => !res.skipped && res.violated);
+            violated.sort((a, b) => rulePriority(a.ruleId) - rulePriority(b.ruleId));
+            const worst = violated[0];
+            if (worst) {
+              const rule = FORM_SPEC?.rules.find((item) => item.id === worst.ruleId);
+              const cue = rule?.cue_zh ?? "注意动作标准";
+              setBadge(cue);
+              if (badgeTimerRef.current !== null) {
+                window.clearTimeout(badgeTimerRef.current);
+              }
+              badgeTimerRef.current = window.setTimeout(() => setBadge(""), 2000);
+              const quality = qualityRef.current;
+              quality.session[worst.ruleId] = (quality.session[worst.ruleId] ?? 0) + 1;
+              quality.streak = quality.lastRule === worst.ruleId ? quality.streak + 1 : 1;
+              quality.lastRule = worst.ruleId;
+              setQualitySummary(
+                Object.entries(quality.session)
+                  .map(([id, n]) => `${FORM_SPEC?.rules.find((item) => item.id === id)?.cue_zh ?? id} ×${n}`)
+                  .join(" · "),
+              );
+              if (quality.streak >= 2 && performance.now() - quality.lastSpeakMs >= 8000) {
+                quality.lastSpeakMs = performance.now();
+                audioRef.current?.speak(cue);
+              }
+            } else {
+              qualityRef.current.lastRule = null;
+              qualityRef.current.streak = 0;
+            }
+          }
+        }
       }
 
       const fpsCounter = fpsCounterRef.current;
@@ -181,18 +300,20 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         const engine = await createPoseEngine();
         engineRef.current = engine;
         smootherRef.current = new StreamingSavGol();
-        counterRef.current = CONFIG
-          ? new ValleyCounter({
-              prominenceFrac: CONFIG.counting.prominence_frac,
-              minRepMs: CONFIG.counting.min_rep_ms,
-              envelopeMs: CONFIG.counting.envelope_ms,
-              warmupMs: CONFIG.counting.warmup_ms,
-              maxMissingFrames: CONFIG.maxMissingFrames,
-              minProminenceDeg: CONFIG.counting.min_prominence_deg,
-              maxProminenceDeg: CONFIG.counting.max_prominence_deg,
-              valleyMaxDeg: CONFIG.counting.valley_max_deg ?? 180,
-            })
+        counterRef.current = makeCounter(configRef.current);
+        formEvalRef.current = FORM_SPEC
+          ? new FormEvaluator(
+              FORM_SPEC,
+              video.videoWidth || 640,
+              video.videoHeight || 480,
+              0.5,
+              formLimitsRef.current,
+            )
           : null;
+        qualityRef.current = { session: {}, lastRule: null, streak: 0, lastSpeakMs: 0 };
+        setBadge("");
+        setQualitySummary("");
+        setCalProgress({ active: false, samples: 0, message: "" });
         setAutoCount(0);
         setOffset(0);
         setAngle(Number.NaN);
@@ -214,6 +335,131 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   const start = useCallback(() => startWith(facing), [facing, startWith]);
 
   useEffect(() => release, [release]);
+
+  // Restore a personal calibration (count parameters + absolute form limits) on mount.
+  useEffect(() => {
+    try {
+      const store = parseCalibrationStore(window.localStorage.getItem(CALIBRATION_STORAGE_KEY));
+      const entry = store.by_exercise.squat;
+      if (entry) {
+        configRef.current = applyCalibration(CONFIG, entry);
+        setCalibration(entry);
+      }
+      const raw = window.localStorage.getItem(FORM_LIMITS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, number>;
+        if (parsed && typeof parsed === "object") {
+          formLimitsRef.current = parsed;
+        }
+      }
+    } catch (err) {
+      console.warn("[pose] calibration load skipped", err);
+    }
+  }, []);
+
+  const finishCalibration = useCallback(() => {
+    const cal = calRef.current;
+    cal.active = false;
+    cal.evaluator = null;
+    try {
+      if (cal.minima.length < 3) {
+        throw new CalibrationError("至少完成 3 次标准动作");
+      }
+      const result = calibrateFromSamples({
+        minima: cal.minima,
+        maxima: cal.maxima,
+        cycleMs: cal.cycleMs,
+        detectionRate: 1,
+      });
+      const applied = applyCalibration(CONFIG, result);
+      const limits = FORM_SPEC ? calibrateFormLimits(FORM_SPEC, cal.ruleSamples) : {};
+      // Self-consistency gate: replay the recorded curve with the new parameters and require the
+      // same repetition count; otherwise reject and keep the previous configuration.
+      const replay = makeCounter(applied);
+      for (let i = 0; i < cal.frames.length; i += 1) {
+        replay.update(cal.frames[i], Math.round((i * 1000) / 30));
+      }
+      if (replay.state.reps !== cal.minima.length) {
+        throw new CalibrationError(
+          `校准未通过自洽校验（复现 ${replay.state.reps} 次 ≠ 采样 ${cal.minima.length} 次），已保留原参数`,
+        );
+      }
+      configRef.current = applied;
+      setCalibration(result);
+      window.localStorage.setItem(
+        CALIBRATION_STORAGE_KEY,
+        JSON.stringify({
+          schema_version: 1,
+          by_exercise: {
+            squat: {
+              ...result,
+              exercise: "squat",
+              createdAt: new Date().toISOString(),
+              device: navigator.userAgent.slice(0, 24),
+            },
+          },
+        }),
+      );
+      const flatLimits: Record<string, number> = {};
+      for (const [key, value] of Object.entries(limits)) {
+        flatLimits[key] = value.limit;
+      }
+      formLimitsRef.current = flatLimits;
+      window.localStorage.setItem(FORM_LIMITS_KEY, JSON.stringify(flatLimits));
+      // Restart counting with the new parameters.
+      counterRef.current = makeCounter(applied);
+      smootherRef.current = new StreamingSavGol();
+      formEvalRef.current = FORM_SPEC
+        ? new FormEvaluator(
+            FORM_SPEC,
+            videoRef.current?.videoWidth || 640,
+            videoRef.current?.videoHeight || 480,
+            0.5,
+            flatLimits,
+          )
+        : null;
+      setAutoCount(0);
+      setOffset(0);
+      setAngle(Number.NaN);
+      setCalProgress({ active: false, samples: cal.minima.length, message: "校准完成，参数已生效" });
+    } catch (err) {
+      setCalProgress({
+        active: false,
+        samples: cal.minima.length,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, []);
+
+  const beginCalibration = useCallback(() => {
+    const video = videoRef.current;
+    calRef.current = {
+      active: true,
+      minima: [],
+      maxima: [],
+      cycleMs: [],
+      lastRepMs: null,
+      cycleMin: Infinity,
+      cycleMax: -Infinity,
+      frames: [],
+      ruleSamples: {},
+      evaluator: FORM_SPEC
+        ? new FormEvaluator(
+            FORM_SPEC,
+            video?.videoWidth || 640,
+            video?.videoHeight || 480,
+            0.5,
+            formLimitsRef.current,
+          )
+        : null,
+    };
+    counterRef.current?.reset(false);
+    setAutoCount(0);
+    setOffset(0);
+    setQualitySummary("");
+    qualityRef.current = { session: {}, lastRule: null, streak: 0, lastSpeakMs: 0 };
+    setCalProgress({ active: true, samples: 0, message: "" });
+  }, []);
 
   // Camera kill-switch: backgrounding, locking the phone or leaving the page must stop the
   // stream immediately so the system camera indicator goes out. `blur` is deliberately NOT
@@ -324,8 +570,29 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         <div className="pointer-events-none absolute inset-x-0 bottom-4 text-center">
           <div className="text-8xl font-black tabular-nums leading-none drop-shadow-lg">{count}</div>
           <div className="mt-1 text-sm text-slate-300">/ 目标 {targetReps} 次</div>
-          <div className="mt-1 text-xs text-slate-300">`n            {Number.isFinite(angle) ? `角度 ${angle.toFixed(0)}°` : "检测中…"} · 自动计数`n            {offset !== 0 ? ` · 手动修正 ${offset > 0 ? "+" : ""}${offset}` : ""}`n          </div>
+          <div className="mt-1 text-xs text-slate-300">
+            {Number.isFinite(angle) ? `角度 ${angle.toFixed(0)}°` : "检测中…"} · 自动计数
+            {offset !== 0 ? ` · 手动修正 ${offset > 0 ? "+" : ""}${offset}` : ""}
+          </div>
+          {qualitySummary && <div className="mt-1 text-[11px] text-amber-300">质量提示：{qualitySummary}</div>}
+          {calibration && <div className="mt-1 text-[11px] text-cyan-300">已校准（个人参数生效）</div>}
         </div>
+
+        {badge && (
+          <div className="absolute left-1/2 top-16 -translate-x-1/2 rounded-full bg-amber-400/90 px-4 py-1 text-sm font-semibold text-black">
+            {badge}
+          </div>
+        )}
+        {calProgress.active && (
+          <div className="absolute left-1/2 top-28 -translate-x-1/2 rounded-lg bg-cyan-500/80 px-3 py-1 text-xs font-medium text-black">
+            校准中：请做标准动作（已采样 {calProgress.samples}/{CALIBRATION_TARGET}）
+          </div>
+        )}
+        {!calProgress.active && calProgress.message && (
+          <div className="absolute left-1/2 top-28 -translate-x-1/2 rounded-lg bg-black/70 px-3 py-1 text-xs text-cyan-200">
+            {calProgress.message}
+          </div>
+        )}
 
         {status === "idle" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/60 px-6 text-center">
@@ -350,7 +617,12 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
 
         {status === "error" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 px-6 text-center">
-            <p className="text-sm text-rose-300">无法启动追踪：{error}</p>`n            <p className="text-[11px] leading-tight text-slate-400">`n              secure={String(typeof window !== "undefined" && window.isSecureContext)} · media=`n              {String(typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia)} · `n              {typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 48) : ""}`n            </p>
+            <p className="text-sm text-rose-300">无法启动追踪：{error}</p>
+            <p className="text-[11px] leading-tight text-slate-400">
+              secure={String(typeof window !== "undefined" && window.isSecureContext)} · media=
+              {String(typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia)} · 
+              {typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 48) : ""}
+            </p>
             <p className="text-xs text-slate-400">
               请确认已在系统设置中允许 Rimline 使用相机，并保证在 https 或 App 内打开。
             </p>
@@ -388,6 +660,14 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
           className="min-h-[48px] rounded-full bg-white/10 px-5 py-2 text-sm"
         >
           重置
+        </button>
+        <button
+          type="button"
+          disabled={status !== "running" || calProgress.active}
+          onClick={beginCalibration}
+          className="min-h-[48px] rounded-full bg-cyan-500/80 px-5 py-2 text-sm font-semibold text-black disabled:bg-white/10 disabled:text-slate-400"
+        >
+          校准
         </button>
       </div>
 
