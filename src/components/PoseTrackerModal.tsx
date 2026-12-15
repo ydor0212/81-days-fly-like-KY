@@ -751,7 +751,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
           <span className="text-zinc-400">{delegate === "-" ? "…" : `${delegate} · ${fps} FPS`}</span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="liquid-glass-popover rounded-full px-2.5 py-1.5 text-[11px] text-zinc-200">
+          <span className="liquid-glass-popover rounded-full px-2.5 py-1.5 text-xs text-zinc-200">
             {sourceLabel}
           </span>
           <button
@@ -760,7 +760,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
               release();
               onClose();
             }}
-            className="liquid-glass-popover rounded-full p-2"
+            className="liquid-glass-popover flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full"
             aria-label="关闭追踪"
           >
             <X size={18} />
@@ -821,7 +821,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                 style={{ bottom: `calc(${railPct}% - 4px)` }}
               />
             </div>
-            <span className="font-mono text-[11px] text-zinc-200">β {safeBeta === null ? "--" : Math.round(safeBeta)}°</span>
+            <span className="font-mono text-xs text-zinc-200">β {safeBeta === null ? "--" : Math.round(safeBeta)}°</span>
           </div>
         )}
 
@@ -848,11 +848,11 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                 >
                   {count}
                 </span>
-                <span className="text-[10px] text-zinc-300">/ {targetReps}</span>
+                <span className="text-xs text-zinc-300">/ {targetReps}</span>
               </div>
             </div>
             <div className="flex flex-col gap-1">
-              <span className="rounded-full bg-black/50 px-2 py-0.5 text-[11px] text-zinc-100">
+              <span className="rounded-full bg-black/50 px-2 py-0.5 text-xs text-zinc-100">
                 {phase ? PHASE_LABEL[phase] : "检测中"}
               </span>
               <div className="flex gap-1">
@@ -863,7 +863,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                   />
                 ))}
               </div>
-              <span className="font-mono text-[10px] text-zinc-400">
+              <span className="font-mono text-xs text-zinc-400">
                 θ {Number.isFinite(theta) ? Math.round(theta) : "--"}°
               </span>
             </div>
@@ -872,7 +872,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
 
         {status === "idle" && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/65 px-6 text-center">
-            <span className="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-3 py-1 text-[11px] text-emerald-300">
+            <span className="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-3 py-1 text-xs text-emerald-300">
               纯端侧实时计算 · 不录制 · 不上传
             </span>
             <Camera size={36} className="text-cyan-300" />
@@ -910,7 +910,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         {status === "error" && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/75 px-6 text-center">
             <p className="text-sm text-rose-300">无法启动追踪：{error}</p>
-            <p className="text-[11px] leading-tight text-slate-400">
+            <p className="text-xs leading-tight text-slate-400">
               secure={String(typeof window !== "undefined" && window.isSecureContext)} · media=
               {String(typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia)} ·{" "}
               {typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 48) : ""}
@@ -922,7 +922,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         )}
 
         {status !== "running" && status !== "starting" && (
-          <p className="pointer-events-none absolute inset-x-0 bottom-3 z-10 px-6 text-center text-[11px] leading-tight text-slate-500">
+          <p className="pointer-events-none absolute inset-x-0 bottom-3 z-10 px-6 text-center text-xs leading-tight text-slate-500">
             AI 计数仅作训练辅助，请保持动作标准并量力而行；如有疼痛请立即停止。
           </p>
         )}
@@ -1011,7 +1011,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                 恢复全局默认
               </button>
             )}
-            <div className="rounded-2xl bg-white/[0.04] p-3 text-[11px] text-zinc-400">
+            <div className="rounded-2xl bg-white/[0.04] p-3 text-xs text-zinc-400">
               <div>阈值来源：{sourceLabel}</div>
               <div>
                 计数：minRep {Math.round(configRef.current.counting.min_rep_ms)}ms · prominence{" "}
@@ -1082,7 +1082,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                   <div className="grid grid-cols-3 gap-1">
                     <span>P4 兜底膝角</span><span>115°</span><span>115°（锁定全局）</span>
                   </div>
-                  <div className="pt-1 text-[11px] text-zinc-500">
+                  <div className="pt-1 text-xs text-zinc-500">
                     角度下/上限 {pendingCalibration.result.angleDown}° / {pendingCalibration.result.angleUp}° · 样本{" "}
                     {pendingCalibration.result.samples}
                   </div>
@@ -1168,7 +1168,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                         ? `#${event.rep} 达标`
                         : `#${event.rep} ${event.cue}${event.value !== null ? `（实测 ${event.value}${event.limit !== null ? ` / 限 ${event.limit}` : ""}）` : ""}`
                     }
-                    className={`rounded-full px-2 py-0.5 text-[11px] ${
+                    className={`rounded-full px-2 py-0.5 text-xs ${
                       event.ok ? "bg-emerald-400/15 text-emerald-300" : "bg-amber-400/15 text-amber-300"
                     }`}
                   >
@@ -1182,7 +1182,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                 本组最值得改进：{topAdvice}
               </p>
             )}
-            {qualitySummary && <p className="text-[11px] text-zinc-400">质量提示：{qualitySummary}</p>}
+            {qualitySummary && <p className="text-xs text-zinc-400">质量提示：{qualitySummary}</p>}
             <div className="flex flex-col gap-2">
               <button
                 type="button"
