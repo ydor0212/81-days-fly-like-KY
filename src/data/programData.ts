@@ -279,6 +279,131 @@ export const GYM_PHASES: GymPhaseSummary[] = [
   },
 ];
 
+export interface PhasePlainGoalCard {
+  phaseNumber: PhaseNumber;
+  dateRange: string;
+  headlineZh: string;
+  headlineEn: string;
+  targetsZh: string[];
+  targetsEn: string[];
+  redLineZh: string;
+  redLineEn: string;
+}
+
+export const PHASE_PLAIN_GOALS: PhasePlainGoalCard[] = [
+  {
+    phaseNumber: 1,
+    dateRange: '12.10 – 12.31',
+    headlineZh: '先打牢深蹲底子 + 养好大腿后侧，不急着冲极限',
+    headlineEn: 'Build squat base & heal hamstring first—no ego maxing.',
+    targetsZh: [
+      '力量：深蹲稳步跑完 105→112.5 kg，卧推稳住 60 kg 5×5',
+      '康复：大腿后侧（腘绳肌）做到零刺痛，安全冲刺提到 85%',
+      '体重：每天多吃 300–400 大卡，体重稳升至 78.2 kg',
+    ],
+    targetsEn: [
+      'Strength: Complete 105→112.5 kg wave squats & 60 kg 5×5 bench',
+      'Rehab: Zero pinpoint hamstring pain, lift sprint cap to 85%',
+      'Mass: +300–400 kcal/day surplus toward 78.2 kg',
+    ],
+    redLineZh: '1 月 20 日前严禁一天两练，每组留 1–3 次余力',
+    redLineEn: 'No two-a-days before Jan 20; always keep 1–3 RIR',
+  },
+  {
+    phaseNumber: 2,
+    dateRange: '01.01 – 01.24',
+    headlineZh: '冲高下肢最大力量 + 练出落地就弹的爆发弹性',
+    headlineEn: 'Surge lower-body max strength & fast-rebound plyo elasticity.',
+    targetsZh: [
+      '力量：减载后深蹲冲击 115–130 kg，卧推推到 67.5–72.5 kg',
+      '弹跳：加入 30 cm 深跳，练短触地瞬间反弹（不蹲太深）',
+      '冲刺与体重：冲刺恢复到 95%，体重推进至 79.6 kg',
+    ],
+    targetsEn: [
+      'Strength: Post-deload squat surge 115–130 kg; bench 67.5–72.5 kg',
+      'Elasticity: Add 30 cm depth jumps (<200 ms ground contact)',
+      'Speed & Mass: Clear 95% sprinting; reach 79.6 kg',
+    ],
+    redLineZh: '起立速度一变慢立刻停组，疼痛 ≥2 分停止深跳',
+    redLineEn: 'Stop sets when bar speed slows; halt depth jumps if pain ≥2',
+  },
+  {
+    phaseNumber: 3,
+    dateRange: '01.25 – 02.15',
+    headlineZh: '把深蹲力量彻底变成弹跳高度，80 kg 稳扣 325 cm',
+    headlineEn: 'Convert strength into vertical height—dunk 325 cm at 80 kg.',
+    targetsZh: [
+      '力量减量提速：周二改低量极速深蹲，清空疲劳保弹性',
+      '爆发转化：周四完整跑「法国反差」4 组循环拉爆起跳速度',
+      '巅峰验收：100% 冲刺解锁，80 kg 体重实测 325 cm 摸高扣篮',
+    ],
+    targetsEn: [
+      'Taper: Low-volume high-speed Tuesday squats to clear fatigue',
+      'Peak PAP: Full 4-set Thursday French Contrast for takeoff speed',
+      'Peak Test: 100% sprint cleared—hit 325 cm touch & live dunks at 80 kg',
+    ],
+    redLineZh: '赛前两周重质量轻疲劳，每次起跳都要 100% 专注',
+    redLineEn: 'Prioritize freshness & maximal intent over total volume',
+  },
+];
+
+export const FIXED_WEEKLY_SCHEDULE: Array<{
+  dayKey: GymDayKey;
+  split: 'upper' | 'lower';
+  dayZh: string;
+  dayEn: string;
+  splitLabelZh: string;
+  splitLabelEn: string;
+  focusZh: string;
+  focusEn: string;
+  pillarsZh: string[];
+}> = [
+  {
+    dayKey: 'mon',
+    split: 'upper',
+    dayZh: '周一',
+    dayEn: 'Mon',
+    splitLabelZh: '上肢日',
+    splitLabelEn: 'Upper Day',
+    focusZh: '卧推 + 引体 + 推举 + 抗旋核心',
+    focusEn: 'Bench + Pull-Ups + Press + Core',
+    pillarsZh: ['上肢/辅助', '核心'],
+  },
+  {
+    dayKey: 'tue',
+    split: 'lower',
+    dayZh: '周二',
+    dayEn: 'Tue',
+    splitLabelZh: '下肢日',
+    splitLabelEn: 'Lower Day',
+    focusZh: '波浪深蹲 + 保加利亚蹲 + RDL',
+    focusEn: 'Wave Squat + Split Squat + RDL',
+    pillarsZh: ['下肢力量'],
+  },
+  {
+    dayKey: 'thu',
+    split: 'lower',
+    dayZh: '周四',
+    dayEn: 'Thu',
+    splitLabelZh: '下肢日',
+    splitLabelEn: 'Lower Day',
+    focusZh: '增强式跳箱/深跳/反差 + 提踵核心',
+    focusEn: 'Plyo Box/Depth/PAP + Calf & Core',
+    pillarsZh: ['增强式', '下肢力量', '核心'],
+  },
+  {
+    dayKey: 'sat',
+    split: 'lower',
+    dayZh: '周六',
+    dayEn: 'Sat',
+    splitLabelZh: '下肢日（含上肢辅助）',
+    splitLabelEn: 'Lower Rehab + Upper Acc',
+    focusZh: '腘绳肌离心康复 + 上肢小肌群',
+    focusEn: 'Hamstring Eccentric + Upper Small',
+    pillarsZh: ['下肢力量', '上肢/辅助'],
+  },
+];
+
 export function getGymSession(
   phaseNumber: PhaseNumber,
   dayKey: GymDayKey,

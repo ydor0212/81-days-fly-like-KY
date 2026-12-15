@@ -15,6 +15,8 @@ import {
 import {
   type AthleteProfile,
   type CustomGymPlanMap,
+  type CustomGymPlanOverride,
+  type GymDayKey,
   type MetricLog,
   type PhaseNumber,
   type RecoveryLog,
@@ -30,8 +32,11 @@ import {
   computeScientificPerformanceModel,
   estimateComposite1Rm,
 } from '../utils/performanceModel';
+import { classifyWorkoutSession } from '../utils/workoutAnalytics';
 import { RollingNumber } from './RollingNumber';
 import { DailyCheckInTimeline } from './DailyCheckInTimeline';
+import { SessionComparisonStudio } from './SessionComparisonStudio';
+import { AiCoachThinkingPanel } from './AiCoachThinkingPanel';
 
 interface ProgressRehabViewProps {
   profile: AthleteProfile;
@@ -44,7 +49,10 @@ interface ProgressRehabViewProps {
   initialSelectedDate?: string | null;
   onEditWorkout: (log: WorkoutLog) => void;
   onBackfillGym: (isoDate: string) => void;
+  onBackfillSplitDay: (dayKey: GymDayKey, isoDate?: string) => void;
   onBackfillCourt: (isoDate: string) => void;
+  onSaveCustomPlan: (override: CustomGymPlanOverride) => Promise<void>;
+  onApplyProfilePatch: (patch: Partial<AthleteProfile>, toastMsg?: string) => Promise<void>;
   onUpdateStandingReach: (reachCm: number) => Promise<void>;
   onSaveMetric: (entry: Omit<MetricLog, 'id' | 'ownerId'>) => Promise<void>;
   onSaveRecovery: (entry: Omit<RecoveryLog, 'id' | 'ownerId'>, nextSprintCap: number) => Promise<void>;
@@ -65,7 +73,10 @@ export function ProgressRehabView({
   initialSelectedDate,
   onEditWorkout,
   onBackfillGym,
+  onBackfillSplitDay,
   onBackfillCourt,
+  onSaveCustomPlan,
+  onApplyProfilePatch,
   onUpdateStandingReach,
   onSaveMetric,
   onSaveRecovery,
@@ -156,12 +167,14 @@ export function ProgressRehabView({
   const [rehabChecks, setRehabChecks] = useState<boolean[]>([true, true, false, false]);
   const [savingRecovery, setSavingRecovery] = useState(false);
 
-  const [historyTab, setHistoryTab] = useState<'gym' | 'court' | 'shooting' | 'metrics' | 'recovery'>(
-    'gym',
+  const [historyTab, setHistoryTab] = useState<'lower' | 'upper' | 'court' | 'shooting' | 'metrics' | 'recovery'>(
+    'lower',
   );
   const [showScience, setShowScience] = useState(false);
 
   const gymLogs = workoutLogs.filter((w) => !w.sessionTitle.includes('[球场自主]'));
+  const lowerLogs = gymLogs.filter((w) => classifyWorkoutSession(w) === 'lower');
+  const upperLogs = gymLogs.filter((w) => classifyWorkoutSession(w) === 'upper');
   const courtLogs = workoutLogs.filter((w) => w.sessionTitle.includes('[球场自主]'));
 
   const liveReadiness = computeReadiness(
@@ -319,6 +332,26 @@ export function ProgressRehabView({
           onBackfillRecovery={handleBackfillRecovery}
         />
       </div>
+
+      {/* === Upper/Lower Split Induction & Same-Split Comparison Studio === */}
+      <SessionComparisonStudio
+        language={profile.language}
+        workoutLogs={workoutLogs}
+        focusedDate={selectedTimelineDate}
+        onBackfillSplitDay={onBackfillSplitDay}
+      />
+
+      {/* === Embedded AI Coach Thinking, 1RM Estimator & Plan Auto-Adjuster === */}
+      <AiCoachThinkingPanel
+        profile={profile}
+        selectedPhase={selectedPhase}
+        workoutLogs={workoutLogs}
+        recoveryLogs={recoveryLogs}
+        metricLogs={metricLogs}
+        customGymPlans={customGymPlans}
+        onSaveCustomPlan={onSaveCustomPlan}
+        onApplyProfilePatch={onApplyProfilePatch}
+      />
 
       {/* === Scientific Training Feedback & 1RM / Vertical / Max Touch Projection Engine === */}
       <section className="card-lab rounded-2xl overflow-hidden">
@@ -1059,7 +1092,8 @@ export function ProgressRehabView({
           <div className="flex flex-wrap items-center gap-1 p-1 bg-white/[0.06] border border-white/10 rounded-xl">
             {(
               [
-                { key: 'gym', zh: `健身房 (${gymLogs.length})`, en: `Gym (${gymLogs.length})` },
+                { key: 'lower', zh: `下肢日 (${lowerLogs.length})`, en: `Lower (${lowerLogs.length})` },
+                { key: 'upper', zh: `上肢日 (${upperLogs.length})`, en: `Upper (${upperLogs.length})` },
                 { key: 'court', zh: `球场自主 (${courtLogs.length})`, en: `Court (${courtLogs.length})` },
                 { key: 'shooting', zh: `6 区投篮 (${shootingLogs.length})`, en: `Shots (${shootingLogs.length})` },
                 { key: 'metrics', zh: `摸高/力量 (${metricLogs.length})`, en: `Tests (${metricLogs.length})` },
@@ -1083,15 +1117,24 @@ export function ProgressRehabView({
         </div>
 
         <div className="overflow-x-auto">
-          {(historyTab === 'gym' || historyTab === 'court') && (() => {
-            const list = historyTab === 'gym' ? gymLogs : courtLogs;
+          {(historyTab === 'lower' || historyTab === 'upper' || historyTab === 'court') && (() => {
+            const list =
+              historyTab === 'lower'
+                ? lowerLogs
+                : historyTab === 'upper'
+                ? upperLogs
+                : courtLogs;
             if (list.length === 0) {
               return (
                 <div className="p-8 text-center text-sm text-zinc-400">
-                  {historyTab === 'gym'
+                  {historyTab === 'lower'
                     ? isZh
-                      ? '暂无健身房打卡记录，去“健身房打卡”开始本周训练吧。'
-                      : 'No gym workouts logged yet.'
+                      ? '暂无下肢日记录，去“健身房打卡”记录周二深蹲、周四增强式或周六康复日吧。'
+                      : 'No lower-body sessions logged yet.'
+                    : historyTab === 'upper'
+                    ? isZh
+                      ? '暂无上肢日记录，去“健身房打卡”记录周一上肢力量与核心训练吧。'
+                      : 'No upper-body sessions logged yet.'
                     : isZh
                     ? '暂无球场自主练记录，有空去球场时打开“篮球自主练”随手打卡。'
                     : 'No standalone court sessions logged yet.'}

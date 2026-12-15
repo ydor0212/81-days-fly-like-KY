@@ -25,11 +25,13 @@ import {
 } from '../types';
 import {
   GYM_PHASES,
+  PHASE_PLAIN_GOALS,
   RED_LINES,
   TUESDAY_WAVE_SQUATS,
   getGymSession,
 } from '../data/programData';
 import { resolveCustomizedGymSession } from '../utils/performanceModel';
+import { DRILL_CATEGORY_META, classifyGymDrill } from '../utils/workoutAnalytics';
 
 interface GymPlanViewProps {
   profile: AthleteProfile;
@@ -279,7 +281,7 @@ export function GymPlanView({
       {/* Header */}
       <section className="space-y-2">
         <div className="text-xs font-mono text-zinc-400 tabular-nums">
-          2026.12.10 – 2027.02.15 · {isZh ? '纯健身房周期（支持自主加减动作与调整组数）' : 'Pure Gym Cycle (Customizable Drills & Sets)'}
+          2026.12.10 – 2027.02.15 · {isZh ? '纯健身房周期（每阶段目标一目了然 · 固定课表随时可调）' : 'Pure Gym Cycle (Clear Phase Goals · Editable Weekly Plan)'}
         </div>
         <h1 className="font-display text-3xl sm:text-4xl font-bold text-white">
           {isZh ? '80 kg 对抗与 325 cm 摸高健身房三阶段总表' : '3-Phase Pure Gym Plan (80 kg & 325 cm)'}
@@ -287,6 +289,67 @@ export function GymPlanView({
         <p className="text-sm text-zinc-400 leading-relaxed max-w-3xl">
           {RED_LINES.separationRule[profile.language]}
         </p>
+      </section>
+
+      {/* Plain-Language 3-Phase Goal Cards */}
+      <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {PHASE_PLAIN_GOALS.map((card) => {
+          const active = selectedPhase === card.phaseNumber;
+          const phaseMeta = GYM_PHASES.find((p) => p.phaseNumber === card.phaseNumber);
+          return (
+            <motion.button
+              key={card.phaseNumber}
+              type="button"
+              whileTap={{ scale: 0.985 }}
+              onClick={() => onSelectPhase(card.phaseNumber)}
+              className={`text-left rounded-2xl p-5 border transition-all flex flex-col justify-between gap-3.5 ${
+                active
+                  ? 'bg-white/[0.09] border-white/45 shadow-[0_14px_34px_-16px_rgba(255,255,255,0.28)]'
+                  : 'card-lab border-white/10 hover:border-white/25'
+              }`}
+            >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-bold ${
+                      active ? 'bg-white text-black' : 'bg-white/10 text-zinc-200'
+                    }`}
+                  >
+                    {isZh ? `阶段 ${card.phaseNumber}` : `Phase ${card.phaseNumber}`}
+                  </span>
+                  <span className="text-zinc-400">{card.dateRange}</span>
+                </div>
+
+                <h2 className="text-base font-bold text-white leading-snug">
+                  {isZh ? card.headlineZh : card.headlineEn}
+                </h2>
+
+                <ul className="space-y-1.5 pt-1">
+                  {(isZh ? card.targetsZh : card.targetsEn).map((line, i) => (
+                    <li key={i} className="flex items-start gap-2 text-xs text-zinc-300 leading-relaxed">
+                      <CheckCircle2
+                        className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                          active ? 'text-white' : 'text-zinc-500'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                <span className="text-zinc-400">
+                  {phaseMeta?.targetWeightRange} · {isZh ? '冲刺' : 'Sprint'} {phaseMeta?.sprintCapRange}
+                </span>
+                <span className="text-amber-300/90 font-sans">
+                  {isZh ? card.redLineZh : card.redLineEn}
+                </span>
+              </div>
+            </motion.button>
+          );
+        })}
       </section>
 
       {/* 3-Phase × 4-Day Interactive Matrix */}
@@ -565,7 +628,10 @@ export function GymPlanView({
                 : 'No drills remaining for this day. Add a custom drill or reset to defaults.'}
             </div>
           ) : (
-            session.drills.map((drill, idx) => (
+            session.drills.map((drill, idx) => {
+              const cat = classifyGymDrill(drill);
+              const catMeta = DRILL_CATEGORY_META[cat];
+              return (
               <div key={drill.id} className="p-5 sm:p-6 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0">
@@ -573,7 +639,10 @@ export function GymPlanView({
                       <span className="text-white font-semibold">
                         {String(idx + 1).padStart(2, '0')}.
                       </span>
-                      <span className="text-zinc-200 font-semibold">
+                      <span className={`px-2 py-0.5 rounded-md border text-[10px] font-sans font-semibold ${catMeta.badgeCls}`}>
+                        {isZh ? catMeta.zh : catMeta.en}
+                      </span>
+                      <span className="text-zinc-300 font-medium">
                         {drill.sectionLabel[profile.language]}
                       </span>
                       {drill.tempo && (
@@ -674,7 +743,8 @@ export function GymPlanView({
                 </div>
                 <p className="text-sm text-zinc-400 leading-relaxed">{drill.cue[profile.language]}</p>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 

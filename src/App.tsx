@@ -1,17 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { type User } from 'firebase/auth';
-import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import {
+  AnimatePresence,
+  LayoutGroup,
+  MotionConfig,
+  animate,
+  motion,
+  useMotionValue,
+  useSpring,
+  useTransform,
+  useVelocity,
+} from 'motion/react';
 import {
   Activity,
   CalendarRange,
   CheckCircle2,
   Cloud,
+  Download,
   Dumbbell,
   Globe,
   LayoutDashboard,
   LogOut,
   Plus,
+  RefreshCw,
   Target,
+  Upload,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -65,6 +78,7 @@ import {
   SPRING_VIEW,
   TACTILE_BUTTON_MOTION,
 } from './utils/spatialMotion';
+import { triggerHaptic } from './utils/haptics';
 
 const STORAGE_KEYS = {
   profile: 'rimline_profile_v1',
@@ -186,6 +200,7 @@ function RimlineShell() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [selectedPhase, setSelectedPhase] = useState<PhaseNumber>(1);
@@ -219,12 +234,63 @@ function RimlineShell() {
   const [quickDrawer, setQuickDrawer] = useState<{
     open: boolean;
     mode: SpatialSheetMode;
-  }>({ open: false, mode: 'squat' });
+    originCardId: string | null;
+  }>({ open: false, mode: 'squat', originCardId: null });
 
-  const openQuickDrawer = (mode: SpatialSheetMode = 'squat') => {
+  const openQuickDrawer = (
+    mode: SpatialSheetMode = 'squat',
+    originCardId: string | null = null,
+  ) => {
     setProfilePopoverOpen(false);
-    setQuickDrawer({ open: true, mode });
+    setQuickDrawer({ open: true, mode, originCardId });
   };
+
+  // 1:1 Gesture-linked background spatial depth (zero React re-renders during drag)
+  const sheetDragY = useMotionValue(0);
+  const sheetOpenProgress = useMotionValue(0);
+  useEffect(() => {
+    const controls = animate(sheetOpenProgress, quickDrawer.open ? 1 : 0, SPRING_SHEET);
+    return () => controls.stop();
+  }, [quickDrawer.open, sheetOpenProgress]);
+
+  const effectiveDepth = useTransform(
+    [sheetOpenProgress, sheetDragY],
+    ([openVal, dragY]: number[]) => {
+      const dragProgress = Math.max(0, Math.min(1, dragY / 340));
+      return Math.max(0, Math.min(1, openVal * (1 - dragProgress)));
+    },
+  );
+  const workspaceScale = useTransform(effectiveDepth, [0, 1], [1, 0.955]);
+  const workspaceOpacity = useTransform(effectiveDepth, [0, 1], [1, 0.72]);
+  const workspaceRadius = useTransform(effectiveDepth, [0, 1], [0, 22]);
+
+  // Continuous press-and-scrub liquid glass bottom dock with velocity-driven lens stretch
+  const dockContainerRef = useRef<HTMLDivElement | null>(null);
+  const isDockScrubbingRef = useRef(false);
+  const lastScrubTabRef = useRef<NavTab>('overview');
+  const [dockScrubbing, setDockScrubbing] = useState(false);
+  const dockPointerX = useMotionValue(0);
+  const dockPointerVelocity = useVelocity(dockPointerX);
+  const dockLensScaleXRaw = useTransform(
+    dockPointerVelocity,
+    [-1200, 0, 1200],
+    [1.14, 1, 1.14],
+  );
+  const dockLensScaleYRaw = useTransform(
+    dockPointerVelocity,
+    [-1200, 0, 1200],
+    [0.92, 1, 0.92],
+  );
+  const dockLensScaleX = useSpring(dockLensScaleXRaw, {
+    stiffness: 420,
+    damping: 28,
+    mass: 0.65,
+  });
+  const dockLensScaleY = useSpring(dockLensScaleYRaw, {
+    stiffness: 420,
+    damping: 28,
+    mass: 0.65,
+  });
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -252,49 +318,224 @@ function RimlineShell() {
     return unsub;
   }, []);
 
-  useEffect(() => {
-    if (!authReady || !user) return;
-    let cancelled = false;
-    const syncFromCloud = async () => {
-      setSyncing(true);
-      try {
-        const cloudProfile = await ensureAndLoadProfile(user.uid, profile);
-        const cloudLogs = await loadAllUserLogs(user.uid);
-        if (cancelled) return;
-        setProfile(cloudProfile);
-        writeLocal(STORAGE_KEYS.profile, cloudProfile);
+  const ensuredProfileUidRef = useRef<string | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
-        if (cloudLogs.workoutLogs.length > 0) {
-          setWorkoutLogs(cloudLogs.workoutLogs);
-          writeLocal(STORAGE_KEYS.workouts, cloudLogs.workoutLogs);
+  const sortByDateDesc = <T extends { date: string }>(list: T[]): T[] =>
+    [...list].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+
+  const ensureCloudProfileReady = async (uid: string) => {
+    if (ensuredProfileUidRef.current === uid) return;
+    await ensureAndLoadProfile(uid, readLocal<AthleteProfile>(STORAGE_KEYS.profile, profile));
+    ensuredProfileUidRef.current = uid;
+  };
+
+  const syncBidirectionalCloud = async (activeUser: User, showFeedbackToast = false) => {
+    setSyncing(true);
+    try {
+      const localProfile = readLocal<AthleteProfile>(STORAGE_KEYS.profile, profile);
+      const cloudProfile = await ensureAndLoadProfile(activeUser.uid, localProfile);
+      ensuredProfileUidRef.current = activeUser.uid;
+      setProfile(cloudProfile);
+      writeLocal(STORAGE_KEYS.profile, cloudProfile);
+
+      const cloudLogs = await loadAllUserLogs(activeUser.uid);
+
+      // Merge & auto-push local-only workout logs without EVER overwriting local history
+      const localWorkouts = readLocal<WorkoutLog[]>(STORAGE_KEYS.workouts, []);
+      const cloudWorkoutSigs = new Set(
+        cloudLogs.workoutLogs.map(
+          (w) => `${w.date}|${w.sessionTitle}|${w.topLoadKg}|${w.completedSets}`,
+        ),
+      );
+      const pendingWorkouts = localWorkouts.filter(
+        (w) =>
+          w.id.startsWith('local_') &&
+          !cloudWorkoutSigs.has(
+            `${w.date}|${w.sessionTitle}|${w.topLoadKg}|${w.completedSets}`,
+          ),
+      );
+      const pushedWorkouts: WorkoutLog[] = [];
+      const failedLocalWorkouts: WorkoutLog[] = [];
+      for (const localItem of pendingWorkouts) {
+        try {
+          const { id: _id, ownerId: _owner, ...entry } = localItem;
+          void _id;
+          void _owner;
+          const uploaded = await addWorkoutLogCloud(activeUser.uid, entry);
+          pushedWorkouts.push(uploaded);
+        } catch (err) {
+          console.error('Pending workout push failed, preserving locally:', err);
+          failedLocalWorkouts.push(localItem);
         }
-        if (cloudLogs.shootingLogs.length > 0) {
-          setShootingLogs(cloudLogs.shootingLogs);
-          writeLocal(STORAGE_KEYS.shooting, cloudLogs.shootingLogs);
-        }
-        if (cloudLogs.metricLogs.length > 0) {
-          setMetricLogs(cloudLogs.metricLogs);
-          writeLocal(STORAGE_KEYS.metrics, cloudLogs.metricLogs);
-        }
-        if (cloudLogs.recoveryLogs.length > 0) {
-          setRecoveryLogs(cloudLogs.recoveryLogs);
-          writeLocal(STORAGE_KEYS.recovery, cloudLogs.recoveryLogs);
-        }
-        if (Object.keys(cloudLogs.customGymPlans).length > 0) {
-          setCustomGymPlans(cloudLogs.customGymPlans);
-          writeLocal(STORAGE_KEYS.customGymPlans, cloudLogs.customGymPlans);
-        }
-      } catch (err) {
-        console.error(err);
-        showToast(profile.language === 'zh' ? '云端同步失败，已保留本地数据' : 'Cloud sync error; local data kept.');
-      } finally {
-        if (!cancelled) setSyncing(false);
       }
-    };
-    void syncFromCloud();
-    return () => {
-      cancelled = true;
-    };
+      const mergedWorkouts = sortByDateDesc([
+        ...pushedWorkouts,
+        ...cloudLogs.workoutLogs,
+        ...failedLocalWorkouts,
+      ]);
+      const finalWorkouts =
+        mergedWorkouts.length > 0
+          ? mergedWorkouts
+          : localWorkouts.length > 0
+            ? localWorkouts
+            : SEED_WORKOUTS;
+      setWorkoutLogs(finalWorkouts);
+      writeLocal(STORAGE_KEYS.workouts, finalWorkouts);
+
+      // Merge & auto-push local-only shooting logs
+      const localShooting = readLocal<ShootingLog[]>(STORAGE_KEYS.shooting, []);
+      const cloudShootingSigs = new Set(
+        cloudLogs.shootingLogs.map((s) => `${s.date}|${s.drillName}|${s.totalMade}|${s.totalAtt}`),
+      );
+      const pendingShooting = localShooting.filter(
+        (s) =>
+          s.id.startsWith('local_') &&
+          !cloudShootingSigs.has(`${s.date}|${s.drillName}|${s.totalMade}|${s.totalAtt}`),
+      );
+      const pushedShooting: ShootingLog[] = [];
+      const failedShooting: ShootingLog[] = [];
+      for (const item of pendingShooting) {
+        try {
+          const { id: _id, ownerId: _owner, ...entry } = item;
+          void _id;
+          void _owner;
+          pushedShooting.push(await addShootingLogCloud(activeUser.uid, entry));
+        } catch {
+          failedShooting.push(item);
+        }
+      }
+      const finalShooting = sortByDateDesc([
+        ...pushedShooting,
+        ...cloudLogs.shootingLogs,
+        ...failedShooting,
+      ]);
+      setShootingLogs(finalShooting);
+      writeLocal(STORAGE_KEYS.shooting, finalShooting);
+
+      // Merge & auto-push local-only metric logs
+      const localMetrics = readLocal<MetricLog[]>(STORAGE_KEYS.metrics, []);
+      const cloudMetricSigs = new Set(
+        cloudLogs.metricLogs.map(
+          (m) => `${m.date}|${m.touchHeightCm}|${m.bodyWeightKg}|${m.squatEst1RmKg}`,
+        ),
+      );
+      const pendingMetrics = localMetrics.filter(
+        (m) =>
+          m.id.startsWith('local_') &&
+          !cloudMetricSigs.has(
+            `${m.date}|${m.touchHeightCm}|${m.bodyWeightKg}|${m.squatEst1RmKg}`,
+          ),
+      );
+      const pushedMetrics: MetricLog[] = [];
+      const failedMetrics: MetricLog[] = [];
+      for (const item of pendingMetrics) {
+        try {
+          const { id: _id, ownerId: _owner, ...entry } = item;
+          void _id;
+          void _owner;
+          pushedMetrics.push(await addMetricLogCloud(activeUser.uid, entry));
+        } catch {
+          failedMetrics.push(item);
+        }
+      }
+      const mergedMetrics = sortByDateDesc([
+        ...pushedMetrics,
+        ...cloudLogs.metricLogs,
+        ...failedMetrics,
+      ]);
+      const finalMetrics =
+        mergedMetrics.length > 0
+          ? mergedMetrics
+          : localMetrics.length > 0
+            ? localMetrics
+            : SEED_METRICS;
+      setMetricLogs(finalMetrics);
+      writeLocal(STORAGE_KEYS.metrics, finalMetrics);
+
+      // Merge & auto-push local-only recovery logs
+      const localRecovery = readLocal<RecoveryLog[]>(STORAGE_KEYS.recovery, []);
+      const cloudRecoverySigs = new Set(
+        cloudLogs.recoveryLogs.map(
+          (r) => `${r.date}|${r.injuryPain}|${r.sleepHours}|${r.proteinGrams}`,
+        ),
+      );
+      const pendingRecovery = localRecovery.filter(
+        (r) =>
+          r.id.startsWith('local_') &&
+          !cloudRecoverySigs.has(
+            `${r.date}|${r.injuryPain}|${r.sleepHours}|${r.proteinGrams}`,
+          ),
+      );
+      const pushedRecovery: RecoveryLog[] = [];
+      const failedRecovery: RecoveryLog[] = [];
+      for (const item of pendingRecovery) {
+        try {
+          const { id: _id, ownerId: _owner, ...entry } = item;
+          void _id;
+          void _owner;
+          pushedRecovery.push(await addRecoveryLogCloud(activeUser.uid, entry));
+        } catch {
+          failedRecovery.push(item);
+        }
+      }
+      const finalRecovery = sortByDateDesc([
+        ...pushedRecovery,
+        ...cloudLogs.recoveryLogs,
+        ...failedRecovery,
+      ]);
+      setRecoveryLogs(finalRecovery);
+      writeLocal(STORAGE_KEYS.recovery, finalRecovery);
+
+      // Merge custom gym plans (keep local overrides alongside cloud overrides)
+      const localCustomPlans = readLocal<CustomGymPlanMap>(STORAGE_KEYS.customGymPlans, {});
+      const mergedCustomPlans: CustomGymPlanMap = {
+        ...localCustomPlans,
+        ...cloudLogs.customGymPlans,
+      };
+      if (Object.keys(mergedCustomPlans).length > 0) {
+        setCustomGymPlans(mergedCustomPlans);
+        writeLocal(STORAGE_KEYS.customGymPlans, mergedCustomPlans);
+      }
+
+      const pushedTotal =
+        pushedWorkouts.length +
+        pushedShooting.length +
+        pushedMetrics.length +
+        pushedRecovery.length;
+      if (showFeedbackToast) {
+        showToast(
+          cloudProfile.language === 'zh'
+            ? pushedTotal > 0
+              ? `云端双向同步完成：已上传 ${pushedTotal} 条本机记录，共 ${finalWorkouts.length} 次训练档案`
+              : `云端双向同步完成：当前共安全存档 ${finalWorkouts.length} 次训练档案`
+            : `Cloud sync complete: ${pushedTotal} pushed, ${finalWorkouts.length} workouts archived.`,
+        );
+      } else if (pushedTotal > 0) {
+        showToast(
+          cloudProfile.language === 'zh'
+            ? `已自动将本机 ${pushedTotal} 条训练记录备份到云端`
+            : `Auto-synced ${pushedTotal} local records to cloud.`,
+        );
+      }
+    } catch (err) {
+      console.error(err);
+      showToast(
+        profile.language === 'zh'
+          ? '云端同步暂不可用，所有本机训练记录均已安全保留'
+          : 'Cloud sync unavailable; all local records safely preserved.',
+      );
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!authReady || !user) {
+      ensuredProfileUidRef.current = null;
+      return;
+    }
+    void syncBidirectionalCloud(user, false);
   }, [authReady, user?.uid]);
 
   const isZh = profile.language === 'zh';
@@ -312,6 +553,13 @@ function RimlineShell() {
     }
   };
 
+  const handleApplyProfilePatch = async (patch: Partial<AthleteProfile>, toastMsg?: string) => {
+    await updateProfile(patch);
+    if (toastMsg) {
+      showToast(toastMsg);
+    }
+  };
+
   const handleToggleLanguage = () => {
     void updateProfile({ language: isZh ? 'en' : 'zh' });
   };
@@ -323,12 +571,37 @@ function RimlineShell() {
   };
 
   const handleGoogleSignIn = async () => {
+    if (signingIn) return;
+    setSigningIn(true);
     try {
-      await signInWithGoogle();
-      showToast(isZh ? '已登录 Google，正在同步云端档案与自定义课表' : 'Signed in with Google; syncing cloud logs.');
-    } catch (err) {
-      console.error(err);
-      showToast(isZh ? '登录已取消或失败，您仍可继续本地使用' : 'Sign-in cancelled; local mode active.');
+      const outcome = await signInWithGoogle();
+      if (outcome.status === 'signed_in') {
+        showToast(
+          isZh
+            ? '已登录 Google，正在同步云端档案与自定义课表'
+            : 'Signed in with Google; syncing cloud logs.',
+        );
+      } else if (outcome.status === 'cancelled') {
+        showToast(
+          isZh
+            ? '已取消 Google 登录，本机训练记录将继续安全保存'
+            : 'Sign-in window closed; local mode remains active.',
+        );
+      } else if (outcome.status === 'popup_blocked') {
+        showToast(
+          isZh
+            ? '浏览器拦截了登录弹窗，请允许本页弹窗后重试'
+            : 'Pop-up was blocked by your browser. Please allow pop-ups and try again.',
+        );
+      } else {
+        showToast(
+          isZh
+            ? 'Google 登录暂时不可用，您仍可继续本地记录并导出备份'
+            : 'Google sign-in unavailable right now; local mode active.',
+        );
+      }
+    } finally {
+      setSigningIn(false);
     }
   };
 
@@ -375,53 +648,77 @@ function RimlineShell() {
     feedback?: WorkoutFeedbackPayload,
     editingId?: string,
   ) => {
-    const sortByDateDesc = (list: WorkoutLog[]) =>
-      [...list].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    let cloudSynced = false;
 
     if (editingId) {
       const existingItem = workoutLogs.find((item) => item.id === editingId);
-      const isCloudRecord =
-        Boolean(user) &&
-        !editingId.startsWith('local_') &&
-        !editingId.startsWith('baseline_');
-
-      let updated: WorkoutLog;
-      if (isCloudRecord && user) {
-        updated = await updateWorkoutLogCloud(user.uid, editingId, entry);
-      } else {
-        updated = {
-          ...entry,
-          id: editingId,
-          ownerId: existingItem?.ownerId ?? (user ? user.uid : 'local_athlete'),
-        };
-      }
-
-      const next = sortByDateDesc(
-        workoutLogs.map((item) => (item.id === editingId ? updated : item)),
+      const localUpdated: WorkoutLog = {
+        ...entry,
+        id: editingId,
+        ownerId: existingItem?.ownerId ?? (user ? user.uid : 'local_athlete'),
+      };
+      // 1. Local-first guaranteed persistence immediately
+      const optimistic = sortByDateDesc(
+        workoutLogs.map((item) => (item.id === editingId ? localUpdated : item)),
       );
-      setWorkoutLogs(next);
-      writeLocal(STORAGE_KEYS.workouts, next);
+      setWorkoutLogs(optimistic);
+      writeLocal(STORAGE_KEYS.workouts, optimistic);
       setEditingWorkoutLog(null);
       setTargetLogDate(null);
       setTimelineFocusDate(entry.date);
-    } else if (user) {
-      const created = await addWorkoutLogCloud(user.uid, entry);
-      const next = sortByDateDesc([created, ...workoutLogs]);
-      setWorkoutLogs(next);
-      writeLocal(STORAGE_KEYS.workouts, next);
-      setTargetLogDate(null);
-      setTimelineFocusDate(entry.date);
+
+      // 2. Resilient cloud update / promotion
+      if (user) {
+        try {
+          await ensureCloudProfileReady(user.uid);
+          const isCloudRecord =
+            !editingId.startsWith('local_') && !editingId.startsWith('baseline_');
+          const synced = isCloudRecord
+            ? await updateWorkoutLogCloud(user.uid, editingId, entry)
+            : await addWorkoutLogCloud(user.uid, entry);
+          cloudSynced = true;
+          setWorkoutLogs((prev) => {
+            const next = sortByDateDesc(
+              prev.map((item) => (item.id === editingId ? synced : item)),
+            );
+            writeLocal(STORAGE_KEYS.workouts, next);
+            return next;
+          });
+        } catch (err) {
+          console.error('Cloud workout update failed, local copy preserved:', err);
+        }
+      }
     } else {
+      const tempLocalId = `local_wk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const localEntry: WorkoutLog = {
         ...entry,
-        id: `local_wk_${Date.now()}`,
-        ownerId: 'local_athlete',
+        id: tempLocalId,
+        ownerId: user ? user.uid : 'local_athlete',
       };
-      const next = sortByDateDesc([localEntry, ...workoutLogs]);
-      setWorkoutLogs(next);
-      writeLocal(STORAGE_KEYS.workouts, next);
+      // 1. Local-first guaranteed persistence immediately (NEVER lose a save!)
+      const optimistic = sortByDateDesc([localEntry, ...workoutLogs]);
+      setWorkoutLogs(optimistic);
+      writeLocal(STORAGE_KEYS.workouts, optimistic);
       setTargetLogDate(null);
       setTimelineFocusDate(entry.date);
+
+      // 2. Resilient cloud backup
+      if (user) {
+        try {
+          await ensureCloudProfileReady(user.uid);
+          const created = await addWorkoutLogCloud(user.uid, entry);
+          cloudSynced = true;
+          setWorkoutLogs((prev) => {
+            const next = sortByDateDesc(
+              prev.map((item) => (item.id === tempLocalId ? created : item)),
+            );
+            writeLocal(STORAGE_KEYS.workouts, next);
+            return next;
+          });
+        } catch (err) {
+          console.error('Cloud workout write failed, local copy preserved:', err);
+        }
+      }
     }
 
     // Automatic feedback loop from Gym Check-In -> Athlete Profile & Progress/Rehab model!
@@ -443,49 +740,69 @@ function RimlineShell() {
       await updateProfile(profilePatch);
     }
 
+    const syncSuffix = user
+      ? cloudSynced
+        ? isZh
+          ? '（已双存本机+云端）'
+          : ' (Local + Cloud)'
+        : isZh
+          ? '（已存本机，待云端自动补传）'
+          : ' (Saved locally; queued for cloud)'
+      : isZh
+        ? '（已存本机，登录 Google 可跨设备云备份）'
+        : ' (Saved locally)';
+
     const isCourt = entry.source === 'court' || entry.sessionTitle.includes('[球场自主]');
     if (editingId) {
       showToast(
         isZh
-          ? `已更新 ${entry.date} 训练日档案，随时可在「进度与康复」时间轴查看`
-          : `Updated ${entry.date} training archive.`,
+          ? `已更新 ${entry.date} 训练档案${syncSuffix}`
+          : `Updated ${entry.date} archive${syncSuffix}`,
       );
     } else if (isCourt) {
       showToast(
         isZh
-          ? `${entry.date} 球场自主练打卡已保存，已归档至时间轴`
-          : `${entry.date} court session archived to timeline.`,
+          ? `${entry.date} 球场训练已存档${syncSuffix}`
+          : `${entry.date} court session archived${syncSuffix}`,
       );
     } else if (feedback?.est1RmKg) {
       showToast(
         isZh
-          ? `${entry.date} 打卡已保存！本课推算深蹲 1RM ≈ ${feedback.est1RmKg} kg，已同步至时间轴与预测模型`
-          : `Saved ${entry.date}! Est. 1RM ≈ ${feedback.est1RmKg} kg synced to timeline & forecast.`,
+          ? `${entry.date} 打卡已存档！推算 1RM ≈ ${feedback.est1RmKg} kg${syncSuffix}`
+          : `Saved ${entry.date}! Est. 1RM ≈ ${feedback.est1RmKg} kg${syncSuffix}`,
       );
     } else {
       showToast(
         isZh
-          ? `${entry.date} 健身房打卡已保存，已归档至「进度与康复」每日时间轴`
-          : `${entry.date} gym session saved to Daily Timeline.`,
+          ? `${entry.date} 训练记录已存档${syncSuffix}`
+          : `${entry.date} workout archived${syncSuffix}`,
       );
     }
   };
 
   const handleSaveShooting = async (entry: Omit<ShootingLog, 'id' | 'ownerId'>) => {
+    const tempId = `local_sh_${Date.now()}`;
+    const localEntry: ShootingLog = {
+      ...entry,
+      id: tempId,
+      ownerId: user ? user.uid : 'local_athlete',
+    };
+    const optimistic = sortByDateDesc([localEntry, ...shootingLogs]);
+    setShootingLogs(optimistic);
+    writeLocal(STORAGE_KEYS.shooting, optimistic);
+
     if (user) {
-      const created = await addShootingLogCloud(user.uid, entry);
-      const next = [created, ...shootingLogs];
-      setShootingLogs(next);
-      writeLocal(STORAGE_KEYS.shooting, next);
-    } else {
-      const localEntry: ShootingLog = {
-        ...entry,
-        id: `local_sh_${Date.now()}`,
-        ownerId: 'local_athlete',
-      };
-      const next = [localEntry, ...shootingLogs];
-      setShootingLogs(next);
-      writeLocal(STORAGE_KEYS.shooting, next);
+      try {
+        await ensureCloudProfileReady(user.uid);
+        const created = await addShootingLogCloud(user.uid, entry);
+        setShootingLogs((prev) => {
+          const next = sortByDateDesc(prev.map((i) => (i.id === tempId ? created : i)));
+          writeLocal(STORAGE_KEYS.shooting, next);
+          return next;
+        });
+      } catch (err) {
+        console.error('Cloud shooting write failed, local preserved:', err);
+      }
     }
     showToast(
       isZh
@@ -495,20 +812,28 @@ function RimlineShell() {
   };
 
   const handleSaveMetric = async (entry: Omit<MetricLog, 'id' | 'ownerId'>) => {
+    const tempId = `local_mt_${Date.now()}`;
+    const localEntry: MetricLog = {
+      ...entry,
+      id: tempId,
+      ownerId: user ? user.uid : 'local_athlete',
+    };
+    const optimistic = sortByDateDesc([localEntry, ...metricLogs]);
+    setMetricLogs(optimistic);
+    writeLocal(STORAGE_KEYS.metrics, optimistic);
+
     if (user) {
-      const created = await addMetricLogCloud(user.uid, entry);
-      const next = [created, ...metricLogs];
-      setMetricLogs(next);
-      writeLocal(STORAGE_KEYS.metrics, next);
-    } else {
-      const localEntry: MetricLog = {
-        ...entry,
-        id: `local_mt_${Date.now()}`,
-        ownerId: 'local_athlete',
-      };
-      const next = [localEntry, ...metricLogs];
-      setMetricLogs(next);
-      writeLocal(STORAGE_KEYS.metrics, next);
+      try {
+        await ensureCloudProfileReady(user.uid);
+        const created = await addMetricLogCloud(user.uid, entry);
+        setMetricLogs((prev) => {
+          const next = sortByDateDesc(prev.map((i) => (i.id === tempId ? created : i)));
+          writeLocal(STORAGE_KEYS.metrics, next);
+          return next;
+        });
+      } catch (err) {
+        console.error('Cloud metric write failed, local preserved:', err);
+      }
     }
     await updateProfile({
       currentWeightKg: entry.bodyWeightKg,
@@ -527,20 +852,28 @@ function RimlineShell() {
     entry: Omit<RecoveryLog, 'id' | 'ownerId'>,
     nextSprintCap: number,
   ) => {
+    const tempId = `local_rc_${Date.now()}`;
+    const localEntry: RecoveryLog = {
+      ...entry,
+      id: tempId,
+      ownerId: user ? user.uid : 'local_athlete',
+    };
+    const optimistic = sortByDateDesc([localEntry, ...recoveryLogs]);
+    setRecoveryLogs(optimistic);
+    writeLocal(STORAGE_KEYS.recovery, optimistic);
+
     if (user) {
-      const created = await addRecoveryLogCloud(user.uid, entry);
-      const next = [created, ...recoveryLogs];
-      setRecoveryLogs(next);
-      writeLocal(STORAGE_KEYS.recovery, next);
-    } else {
-      const localEntry: RecoveryLog = {
-        ...entry,
-        id: `local_rc_${Date.now()}`,
-        ownerId: 'local_athlete',
-      };
-      const next = [localEntry, ...recoveryLogs];
-      setRecoveryLogs(next);
-      writeLocal(STORAGE_KEYS.recovery, next);
+      try {
+        await ensureCloudProfileReady(user.uid);
+        const created = await addRecoveryLogCloud(user.uid, entry);
+        setRecoveryLogs((prev) => {
+          const next = sortByDateDesc(prev.map((i) => (i.id === tempId ? created : i)));
+          writeLocal(STORAGE_KEYS.recovery, next);
+          return next;
+        });
+      } catch (err) {
+        console.error('Cloud recovery write failed, local preserved:', err);
+      }
     }
     await updateProfile({ sprintCapPct: nextSprintCap });
     showToast(
@@ -549,6 +882,111 @@ function RimlineShell() {
         : `Recovery logged · Sprint cap set to ${nextSprintCap}%.`,
     );
   };
+
+  const handleExportArchiveJson = () => {
+    const payload = {
+      app: 'Rimline',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      profile,
+      workoutLogs,
+      shootingLogs,
+      metricLogs,
+      recoveryLogs,
+      customGymPlans,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rimline-training-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(
+      isZh
+        ? `已导出完整训练备份（共 ${workoutLogs.length} 次训练记录）`
+        : `Exported backup (${workoutLogs.length} workouts).`,
+    );
+  };
+
+  const handleImportArchiveJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as {
+        workoutLogs?: WorkoutLog[];
+        shootingLogs?: ShootingLog[];
+        metricLogs?: MetricLog[];
+        recoveryLogs?: RecoveryLog[];
+      };
+      if (Array.isArray(parsed.workoutLogs)) {
+        const existingIds = new Set(workoutLogs.map((w) => w.id));
+        const incoming = parsed.workoutLogs
+          .filter((w) => w && w.date && w.sessionTitle && !existingIds.has(w.id))
+          .map((w) => ({
+            ...w,
+            id: w.id.startsWith('local_') ? w.id : `local_imp_${w.id}`,
+          }));
+        const next = sortByDateDesc([...incoming, ...workoutLogs]);
+        setWorkoutLogs(next);
+        writeLocal(STORAGE_KEYS.workouts, next);
+      }
+      if (Array.isArray(parsed.metricLogs)) {
+        const existingIds = new Set(metricLogs.map((m) => m.id));
+        const incoming = parsed.metricLogs
+          .filter((m) => m && m.date && !existingIds.has(m.id))
+          .map((m) => ({
+            ...m,
+            id: m.id.startsWith('local_') ? m.id : `local_imp_${m.id}`,
+          }));
+        const next = sortByDateDesc([...incoming, ...metricLogs]);
+        setMetricLogs(next);
+        writeLocal(STORAGE_KEYS.metrics, next);
+      }
+      if (Array.isArray(parsed.recoveryLogs)) {
+        const existingIds = new Set(recoveryLogs.map((r) => r.id));
+        const incoming = parsed.recoveryLogs
+          .filter((r) => r && r.date && !existingIds.has(r.id))
+          .map((r) => ({
+            ...r,
+            id: r.id.startsWith('local_') ? r.id : `local_imp_${r.id}`,
+          }));
+        const next = sortByDateDesc([...incoming, ...recoveryLogs]);
+        setRecoveryLogs(next);
+        writeLocal(STORAGE_KEYS.recovery, next);
+      }
+      if (Array.isArray(parsed.shootingLogs)) {
+        const existingIds = new Set(shootingLogs.map((s) => s.id));
+        const incoming = parsed.shootingLogs
+          .filter((s) => s && s.date && !existingIds.has(s.id))
+          .map((s) => ({
+            ...s,
+            id: s.id.startsWith('local_') ? s.id : `local_imp_${s.id}`,
+          }));
+        const next = sortByDateDesc([...incoming, ...shootingLogs]);
+        setShootingLogs(next);
+        writeLocal(STORAGE_KEYS.shooting, next);
+      }
+      if (user) {
+        await syncBidirectionalCloud(user, true);
+      } else {
+        showToast(isZh ? '已恢复备份记录至本机档案' : 'Backup imported to local archive.');
+      }
+    } catch (err) {
+      console.error(err);
+      showToast(isZh ? '备份文件格式无效，请检查 JSON 文件' : 'Invalid backup JSON file.');
+    }
+  };
+
+  const pendingLocalSyncCount =
+    workoutLogs.filter((w) => w.id.startsWith('local_')).length +
+    shootingLogs.filter((s) => s.id.startsWith('local_')).length +
+    metricLogs.filter((m) => m.id.startsWith('local_')).length +
+    recoveryLogs.filter((r) => r.id.startsWith('local_')).length;
 
   const handleDeleteLog = async (
     type: 'workoutLogs' | 'shootingLogs' | 'metricLogs' | 'recoveryLogs',
@@ -631,6 +1069,14 @@ function RimlineShell() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleBackfillSplitDay = (dayKey: GymDayKey, isoDate?: string) => {
+    setEditingWorkoutLog(null);
+    setTargetLogDate(isoDate ?? null);
+    setSelectedGymDay(dayKey);
+    setActiveTab('gymSession');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleBackfillCourtDate = (isoDate: string) => {
     setEditingWorkoutLog(null);
     setTargetLogDate(isoDate);
@@ -692,14 +1138,15 @@ function RimlineShell() {
         />
       </div>
 
-      {/* Spatial Foreground Workspace — Gently Recedes in 3D When Bottom Sheet Emerges */}
+      {/* Spatial Foreground Workspace — 1:1 Gesture-Linked 3D Depth */}
       <motion.div
-        animate={{
-          scale: quickDrawer.open ? 0.965 : 1,
-          opacity: quickDrawer.open ? 0.76 : 1,
+        style={{
+          scale: workspaceScale,
+          opacity: workspaceOpacity,
+          borderRadius: workspaceRadius,
+          willChange: 'transform, opacity',
         }}
-        transition={SPRING_SHEET}
-        className="relative z-10 flex-1 flex flex-col origin-top"
+        className="relative z-10 flex-1 flex flex-col origin-top overflow-x-clip"
       >
       {/* Minimal Sticky Liquid Glass Top Bar */}
       <header className="sticky top-0 z-30 h-14 sm:h-16 liquid-glass-header">
@@ -832,10 +1279,45 @@ function RimlineShell() {
                       </div>
                     </div>
 
+                    <div className="rounded-xl bg-black/45 border border-white/10 p-3 space-y-2 text-xs">
+                      <div className="flex items-center justify-between font-mono tabular-nums">
+                        <span className="text-zinc-400">
+                          {isZh ? '已归档训练记录' : 'Archived Workouts'}
+                        </span>
+                        <span className="text-white font-semibold">
+                          {workoutLogs.length} {isZh ? '次' : 'logs'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between font-mono tabular-nums">
+                        <span className="text-zinc-400">
+                          {isZh ? '云端持久化状态' : 'Cloud Persistence'}
+                        </span>
+                        <span
+                          className={
+                            user && pendingLocalSyncCount === 0
+                              ? 'text-emerald-400 font-semibold'
+                              : 'text-amber-300 font-semibold'
+                          }
+                        >
+                          {user
+                            ? pendingLocalSyncCount === 0
+                              ? isZh
+                                ? '已全量云同步'
+                                : 'All Synced'
+                              : isZh
+                                ? `待上传 ${pendingLocalSyncCount} 条`
+                                : `${pendingLocalSyncCount} Pending`
+                            : isZh
+                              ? '仅存本机（建议登录云备份）'
+                              : 'Local Only'}
+                        </span>
+                      </div>
+                    </div>
+
                     <div className="flex items-center gap-2">
                       <motion.button
                         type="button"
-                        whileTap={{ scale: 0.95 }}
+                        {...TACTILE_BUTTON_MOTION}
                         onClick={handleToggleLanguage}
                         className="btn-glass inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-mono font-medium rounded-xl whitespace-nowrap shrink-0 min-h-[40px]"
                       >
@@ -844,32 +1326,84 @@ function RimlineShell() {
                       </motion.button>
 
                       {user ? (
-                        <motion.button
-                          type="button"
-                          whileTap={{ scale: 0.96 }}
-                          onClick={() => {
-                            setProfilePopoverOpen(false);
-                            void handleSignOut();
-                          }}
-                          className="btn-glass flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl whitespace-nowrap min-h-[40px]"
-                        >
-                          <LogOut className="w-3.5 h-3.5 text-zinc-300" aria-hidden="true" />
-                          <span>{syncing ? (isZh ? '同步中...' : 'Syncing') : isZh ? '退出云同步' : 'Sign Out'}</span>
-                        </motion.button>
+                        <>
+                          <motion.button
+                            type="button"
+                            {...TACTILE_BUTTON_MOTION}
+                            disabled={syncing}
+                            onClick={() => void syncBidirectionalCloud(user, true)}
+                            className="btn-shimmer flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-black bg-white hover:bg-zinc-200 rounded-xl whitespace-nowrap min-h-[40px] disabled:opacity-60"
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`}
+                              aria-hidden="true"
+                            />
+                            <span>{syncing ? (isZh ? '同步中...' : 'Syncing') : isZh ? '立即同步' : 'Sync Now'}</span>
+                          </motion.button>
+                          <motion.button
+                            type="button"
+                            {...TACTILE_BUTTON_MOTION}
+                            onClick={() => {
+                              setProfilePopoverOpen(false);
+                              void handleSignOut();
+                            }}
+                            aria-label={isZh ? '退出云同步' : 'Sign Out'}
+                            className="btn-glass inline-flex items-center justify-center px-2.5 py-2 text-xs font-medium rounded-xl min-h-[40px]"
+                          >
+                            <LogOut className="w-3.5 h-3.5 text-zinc-300" aria-hidden="true" />
+                          </motion.button>
+                        </>
                       ) : (
                         <motion.button
                           type="button"
-                          whileTap={{ scale: 0.96 }}
+                          disabled={signingIn}
+                          {...TACTILE_BUTTON_MOTION}
                           onClick={() => {
                             setProfilePopoverOpen(false);
                             void handleGoogleSignIn();
                           }}
-                          className="btn-shimmer flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-black bg-white hover:bg-zinc-200 rounded-xl whitespace-nowrap min-h-[40px]"
+                          className="btn-shimmer flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-black bg-white hover:bg-zinc-200 rounded-xl whitespace-nowrap min-h-[40px] disabled:opacity-60"
                         >
                           <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{isZh ? 'Google 云同步' : 'Cloud Sync'}</span>
+                          <span>
+                            {signingIn
+                              ? isZh
+                                ? '登录中...'
+                                : 'Signing in...'
+                              : isZh
+                                ? 'Google 云同步'
+                                : 'Cloud Sync'}
+                          </span>
                         </motion.button>
                       )}
+                    </div>
+
+                    <div className="pt-2 border-t border-white/10 grid grid-cols-2 gap-2">
+                      <motion.button
+                        type="button"
+                        {...TACTILE_BUTTON_MOTION}
+                        onClick={handleExportArchiveJson}
+                        className="btn-glass inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-medium rounded-xl min-h-[38px]"
+                      >
+                        <Download className="w-3.5 h-3.5 text-zinc-300 shrink-0" aria-hidden="true" />
+                        <span>{isZh ? '导出备份' : 'Export JSON'}</span>
+                      </motion.button>
+                      <motion.button
+                        type="button"
+                        {...TACTILE_BUTTON_MOTION}
+                        onClick={() => importFileInputRef.current?.click()}
+                        className="btn-glass inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-[11px] font-medium rounded-xl min-h-[38px]"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-zinc-300 shrink-0" aria-hidden="true" />
+                        <span>{isZh ? '导入恢复' : 'Import JSON'}</span>
+                      </motion.button>
+                      <input
+                        ref={importFileInputRef}
+                        type="file"
+                        accept="application/json,.json"
+                        onChange={(e) => void handleImportArchiveJson(e)}
+                        className="hidden"
+                      />
                     </div>
                   </motion.div>
                 </>
@@ -899,6 +1433,7 @@ function RimlineShell() {
                 metricLogs={metricLogs}
                 recoveryLogs={recoveryLogs}
                 customGymPlans={customGymPlans}
+                activeMorphCardId={quickDrawer.open ? quickDrawer.originCardId : null}
                 onStartGymSession={handleStartGymSession}
                 onOpenGymPlan={handleOpenGymPlan}
                 onOpenCourtHub={() => handleSelectNavTab('courtHub')}
@@ -991,7 +1526,10 @@ function RimlineShell() {
                 initialSelectedDate={timelineFocusDate}
                 onEditWorkout={handleEditWorkoutLog}
                 onBackfillGym={handleBackfillGymDate}
+                onBackfillSplitDay={handleBackfillSplitDay}
                 onBackfillCourt={handleBackfillCourtDate}
+                onSaveCustomPlan={handleSaveCustomPlan}
+                onApplyProfilePatch={handleApplyProfilePatch}
                 onUpdateStandingReach={handleUpdateStandingReach}
                 onSaveMetric={handleSaveMetric}
                 onSaveRecovery={handleSaveRecovery}
@@ -1003,12 +1541,71 @@ function RimlineShell() {
       </main>
       </motion.div>
 
-      {/* Unified Floating iOS 27 Liquid Glass Bottom Pill Dock (All Devices) */}
+      {/* Unified Floating iOS 27 Liquid Glass Bottom Pill Dock — Continuous Press & Scrub */}
       <nav
         aria-label={isZh ? '底部液态玻璃导航栏' : 'Primary Liquid Glass Dock'}
         className="fixed bottom-4 sm:bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-20px)] max-w-[468px]"
       >
-        <div className="liquid-glass-dock rounded-full p-1.5 grid grid-cols-5 items-center gap-0.5">
+        <div
+          ref={dockContainerRef}
+          onPointerDown={(e) => {
+            const el = dockContainerRef.current;
+            if (!el) return;
+            try {
+              el.setPointerCapture(e.pointerId);
+            } catch {
+              // Ignore synthetic pointer events
+            }
+            isDockScrubbingRef.current = true;
+            setDockScrubbing(true);
+            dockPointerX.set(e.clientX);
+            const rect = el.getBoundingClientRect();
+            const ratio = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width));
+            const idx = Math.floor(ratio * navItems.length);
+            const targetItem = navItems[idx];
+            if (targetItem) {
+              lastScrubTabRef.current = targetItem.key;
+              if (targetItem.key !== activeTab) {
+                triggerHaptic('tick');
+                handleSelectNavTab(targetItem.key);
+              }
+            }
+          }}
+          onPointerMove={(e) => {
+            if (!isDockScrubbingRef.current) return;
+            const el = dockContainerRef.current;
+            if (!el) return;
+            dockPointerX.set(e.clientX);
+            const rect = el.getBoundingClientRect();
+            const ratio = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width));
+            const idx = Math.floor(ratio * navItems.length);
+            const targetItem = navItems[idx];
+            if (targetItem && targetItem.key !== lastScrubTabRef.current) {
+              lastScrubTabRef.current = targetItem.key;
+              triggerHaptic('tick');
+              handleSelectNavTab(targetItem.key);
+            }
+          }}
+          onPointerUp={(e) => {
+            const el = dockContainerRef.current;
+            if (el) {
+              try {
+                el.releasePointerCapture(e.pointerId);
+              } catch {
+                // Ignore
+              }
+            }
+            isDockScrubbingRef.current = false;
+            setDockScrubbing(false);
+          }}
+          onPointerCancel={() => {
+            isDockScrubbingRef.current = false;
+            setDockScrubbing(false);
+          }}
+          className={`liquid-glass-dock rounded-full p-1.5 grid grid-cols-5 items-center gap-0.5 touch-none select-none transition-transform duration-150 ${
+            dockScrubbing ? 'scale-[1.015]' : ''
+          }`}
+        >
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.key;
@@ -1019,7 +1616,12 @@ function RimlineShell() {
                 whileHover={{ scale: 1.03 }}
                 whileTap={{ scale: 0.92 }}
                 transition={SPRING_TACTILE}
-                onClick={() => handleSelectNavTab(item.key)}
+                onClick={() => {
+                  if (item.key !== activeTab) {
+                    triggerHaptic('tick');
+                    handleSelectNavTab(item.key);
+                  }
+                }}
                 className={`relative min-h-[50px] sm:min-h-[54px] px-1 flex flex-col items-center justify-center gap-0.5 rounded-full transition-colors ${
                   active
                     ? 'text-white'
@@ -1030,7 +1632,13 @@ function RimlineShell() {
                   <motion.span
                     layoutId="liquidGlassDockLens"
                     transition={SPRING_LENS}
-                    className="liquid-glass-lens absolute inset-0 rounded-full"
+                    style={{
+                      scaleX: dockScrubbing ? dockLensScaleX : 1,
+                      scaleY: dockScrubbing ? dockLensScaleY : 1,
+                    }}
+                    className={`liquid-glass-lens absolute inset-0 rounded-full ${
+                      dockScrubbing ? 'border-white/35 shadow-[inset_0_1px_2px_rgba(255,255,255,0.42),0_10px_22px_-6px_rgba(0,0,0,0.95)]' : ''
+                    }`}
                     aria-hidden="true"
                   />
                 )}
@@ -1057,11 +1665,15 @@ function RimlineShell() {
       <SpatialQuickLogDrawer
         open={quickDrawer.open}
         initialMode={quickDrawer.mode}
+        originCardId={quickDrawer.originCardId}
+        sheetDragY={sheetDragY}
         profile={profile}
         selectedPhase={selectedPhase}
         latestMetric={metricLogs[0]}
         latestRecovery={recoveryLogs[0]}
-        onClose={() => setQuickDrawer((prev) => ({ ...prev, open: false }))}
+        onClose={() =>
+          setQuickDrawer((prev) => ({ ...prev, open: false }))
+        }
         onSaveWorkout={(entry, feedback) => handleSaveWorkout(entry, feedback)}
         onSaveMetric={handleSaveMetric}
         onSaveRecovery={handleSaveRecovery}
@@ -1093,7 +1705,9 @@ export default function App() {
   return (
     <ErrorBoundary>
       <MotionConfig reducedMotion="user">
-        <RimlineShell />
+        <LayoutGroup>
+          <RimlineShell />
+        </LayoutGroup>
       </MotionConfig>
     </ErrorBoundary>
   );

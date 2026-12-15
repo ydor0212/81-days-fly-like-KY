@@ -6,7 +6,9 @@ import {
   Check,
   CheckCheck,
   Clock,
+  Lock,
   Minus,
+  Pencil,
   Plus,
   Save,
   Trash2,
@@ -27,6 +29,7 @@ import {
   getGymPlanKey,
 } from '../types';
 import {
+  FIXED_WEEKLY_SCHEDULE,
   GYM_PHASES,
   TUESDAY_WAVE_SQUATS,
   getGymSession,
@@ -35,6 +38,7 @@ import {
   estimateComposite1Rm,
   resolveCustomizedGymSession,
 } from '../utils/performanceModel';
+import { DRILL_CATEGORY_META, classifyGymDrill } from '../utils/workoutAnalytics';
 import { RestTimerCard } from './RestTimerCard';
 import { RollingNumber } from './RollingNumber';
 import { mapDrillToExercise } from '../pose/drill-mapper';
@@ -144,6 +148,8 @@ export function GymSessionView({
   const [saving, setSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
 
+  // Fixed weekly template is ready by default; toggle adjustMode only when user wants to customize drills/sets
+  const [adjustTemplateMode, setAdjustTemplateMode] = useState(false);
   // Quick inline custom exercise adder inside session runner
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [quickName, setQuickName] = useState('');
@@ -683,6 +689,64 @@ export function GymSessionView({
           </div>
         </div>
 
+        {/* Fixed Weekly Mon/Tue/Thu/Sat Schedule Selector (Pre-Loaded Fixed Drills, Opt-In Adjust) */}
+        <div className="pt-3 border-t border-white/10 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-mono text-zinc-300 font-semibold">
+              <Lock className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+              <span>
+                {isZh
+                  ? '每周固定 4 天动作模板已放好（选当天直接勾组打卡，需修改再点右侧“调整动作”）'
+                  : 'Fixed 4-Day Weekly Drills Pre-Loaded (Tap a day to log; toggle Adjust only when needed)'}
+              </span>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {FIXED_WEEKLY_SCHEDULE.map((slot) => {
+              const active = slot.dayKey === dayKey;
+              const isUpper = slot.split === 'upper';
+              return (
+                <motion.button
+                  key={slot.dayKey}
+                  type="button"
+                  whileTap={{ scale: 0.97 }}
+                  onClick={() => onChangeSelection(phaseNumber, slot.dayKey)}
+                  className={`text-left p-3 rounded-xl border transition-all flex flex-col justify-between gap-1.5 ${
+                    active
+                      ? 'bg-white text-black border-white shadow-[0_8px_22px_-10px_rgba(255,255,255,0.45)]'
+                      : 'bg-white/[0.03] text-zinc-200 border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="font-bold text-xs">
+                      {isZh ? slot.dayZh : slot.dayEn}
+                    </span>
+                    <span
+                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded font-semibold ${
+                        active
+                          ? 'bg-black/10 text-black'
+                          : isUpper
+                            ? 'bg-violet-500/15 text-violet-300'
+                            : 'bg-sky-500/15 text-sky-300'
+                      }`}
+                    >
+                      {isZh ? slot.splitLabelZh : slot.splitLabelEn}
+                    </span>
+                  </div>
+                  <div
+                    className={`text-[11px] leading-snug line-clamp-1 ${
+                      active ? 'text-zinc-700 font-medium' : 'text-zinc-400'
+                    }`}
+                  >
+                    {isZh ? slot.focusZh : slot.focusEn}
+                  </div>
+                </motion.button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Prominent Retroactive Training Date Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/10">
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -807,12 +871,39 @@ export function GymSessionView({
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.94 }}
-                onClick={() => setShowQuickAdd((v) => !v)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-black bg-white hover:bg-zinc-200 rounded-xl whitespace-nowrap min-h-[34px] transition-colors"
+                onClick={() => {
+                  const nextVal = !adjustTemplateMode;
+                  setAdjustTemplateMode(nextVal);
+                  if (!nextVal) setShowQuickAdd(false);
+                }}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-xl border whitespace-nowrap min-h-[34px] transition-colors ${
+                  adjustTemplateMode
+                    ? 'bg-white text-black border-white'
+                    : 'btn-glass text-zinc-200 hover:text-white'
+                }`}
               >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{isZh ? '加自定义动作' : 'Add Drill'}</span>
+                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {adjustTemplateMode
+                    ? isZh
+                      ? '完成模板调整'
+                      : 'Done Adjusting'
+                    : isZh
+                      ? '调整动作/组数'
+                      : 'Adjust Drills'}
+                </span>
               </motion.button>
+              {adjustTemplateMode && (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.94 }}
+                  onClick={() => setShowQuickAdd((v) => !v)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-black bg-white hover:bg-zinc-200 rounded-xl whitespace-nowrap min-h-[34px] transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isZh ? '加自定义动作' : 'Add Drill'}</span>
+                </motion.button>
+              )}
             </div>
           </div>
 
@@ -909,6 +1000,8 @@ export function GymSessionView({
                 completedMap[drill.id] ?? Array.from({ length: drill.sets }, () => false);
               const allDone = setStates.length > 0 && setStates.every(Boolean);
               const currentLoad = loadMap[drill.id] ?? drill.defaultLoadKg;
+              const drillCat = classifyGymDrill(drill);
+              const catMeta = DRILL_CATEGORY_META[drillCat];
 
               return (
                 <div
@@ -923,7 +1016,12 @@ export function GymSessionView({
                         <span className="text-white font-semibold">
                           {String(idx + 1).padStart(2, '0')}.
                         </span>
-                        <span className="text-zinc-200 font-semibold">
+                        <span
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-sans font-semibold ${catMeta.badgeCls}`}
+                        >
+                          {isZh ? catMeta.zh : catMeta.en}
+                        </span>
+                        <span className="text-zinc-300 font-medium">
                           {drill.sectionLabel[profile.language]}
                         </span>
                         {drill.tempo && (
@@ -1023,43 +1121,47 @@ export function GymSessionView({
                         </motion.button>
                       </div>
 
-                      <div className="inline-flex items-center border border-white/15 rounded-xl bg-white/[0.04] overflow-hidden">
-                        <motion.button
-                          type="button"
-                          whileTap={{ scale: 0.88 }}
-                          transition={{ type: 'spring', stiffness: 520, damping: 24 }}
-                          aria-label={isZh ? '减一组' : 'Remove 1 set'}
-                          disabled={drill.sets <= 1}
-                          onClick={() => void handleAdjustSetsInline(drill, -1)}
-                          className="min-w-[34px] min-h-[40px] flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-colors"
-                        >
-                          <Minus className="w-3.5 h-3.5" aria-hidden="true" />
-                        </motion.button>
-                        <span className="px-2 text-[11px] font-mono font-semibold tabular-nums text-zinc-200 whitespace-nowrap">
-                          {drill.sets}{isZh ? '组' : 's'}
-                        </span>
-                        <motion.button
-                          type="button"
-                          whileTap={{ scale: 0.88 }}
-                          transition={{ type: 'spring', stiffness: 520, damping: 24 }}
-                          aria-label={isZh ? '加一组' : 'Add 1 set'}
-                          disabled={drill.sets >= 12}
-                          onClick={() => void handleAdjustSetsInline(drill, 1)}
-                          className="min-w-[34px] min-h-[40px] flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-colors"
-                        >
-                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                        </motion.button>
-                      </div>
+                      {adjustTemplateMode && (
+                        <>
+                          <div className="inline-flex items-center border border-white/15 rounded-xl bg-white/[0.04] overflow-hidden">
+                            <motion.button
+                              type="button"
+                              whileTap={{ scale: 0.88 }}
+                              transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+                              aria-label={isZh ? '减一组' : 'Remove 1 set'}
+                              disabled={drill.sets <= 1}
+                              onClick={() => void handleAdjustSetsInline(drill, -1)}
+                              className="min-w-[34px] min-h-[40px] flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-colors"
+                            >
+                              <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+                            </motion.button>
+                            <span className="px-2 text-[11px] font-mono font-semibold tabular-nums text-zinc-200 whitespace-nowrap">
+                              {drill.sets}{isZh ? '组' : 's'}
+                            </span>
+                            <motion.button
+                              type="button"
+                              whileTap={{ scale: 0.88 }}
+                              transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+                              aria-label={isZh ? '加一组' : 'Add 1 set'}
+                              disabled={drill.sets >= 12}
+                              onClick={() => void handleAdjustSetsInline(drill, 1)}
+                              className="min-w-[34px] min-h-[40px] flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 transition-colors"
+                            >
+                              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                            </motion.button>
+                          </div>
 
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.9 }}
-                        aria-label={isZh ? '移除此动作' : 'Remove exercise'}
-                        onClick={() => void handleRemoveDrillInline(drill.id)}
-                        className="min-w-[38px] min-h-[40px] flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 rounded-xl transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      </motion.button>
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.9 }}
+                            aria-label={isZh ? '移除此动作' : 'Remove exercise'}
+                            onClick={() => void handleRemoveDrillInline(drill.id)}
+                            className="min-w-[38px] min-h-[40px] flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 rounded-xl transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" aria-hidden="true" />
+                          </motion.button>
+                        </>
+                      )}
                     </div>
                   </div>
 

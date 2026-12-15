@@ -106,10 +106,33 @@ async function testConnection() {
 void testConnection();
 
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export type GoogleSignInResult =
+  | { status: 'signed_in'; user: User }
+  | { status: 'cancelled' }
+  | { status: 'popup_blocked' }
+  | { status: 'error'; code: string; message: string };
+
+export async function signInWithGoogle(): Promise<GoogleSignInResult> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return { status: 'signed_in', user: result.user };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return { status: 'cancelled' };
+    }
+    if (code === 'auth/popup-blocked') {
+      return { status: 'popup_blocked' };
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn('Google sign-in failed:', code || message);
+    return { status: 'error', code, message };
+  }
 }
 
 export async function signOutUser(): Promise<void> {
@@ -217,7 +240,7 @@ export async function loadAllUserLogs(uid: string): Promise<{
           collection(db, workoutPath),
           where('ownerId', '==', uid),
           orderBy('date', 'desc'),
-          limit(50),
+          limit(120),
         ),
       ),
       getDocs(
@@ -225,7 +248,7 @@ export async function loadAllUserLogs(uid: string): Promise<{
           collection(db, shootingPath),
           where('ownerId', '==', uid),
           orderBy('date', 'desc'),
-          limit(50),
+          limit(120),
         ),
       ),
       getDocs(
@@ -233,7 +256,7 @@ export async function loadAllUserLogs(uid: string): Promise<{
           collection(db, metricPath),
           where('ownerId', '==', uid),
           orderBy('date', 'desc'),
-          limit(50),
+          limit(120),
         ),
       ),
       getDocs(
@@ -241,7 +264,7 @@ export async function loadAllUserLogs(uid: string): Promise<{
           collection(db, recoveryPath),
           where('ownerId', '==', uid),
           orderBy('date', 'desc'),
-          limit(50),
+          limit(120),
         ),
       ),
       getDocs(

@@ -33,9 +33,11 @@ import { ImageWithFallback } from './ImageWithFallback';
 import { RollingNumber } from './RollingNumber';
 import { type SpatialSheetMode } from './SpatialQuickLogDrawer';
 import {
+  SPRING_SHEET,
   TACTILE_BUTTON_MOTION,
   TACTILE_CARD_MOTION,
 } from '../utils/spatialMotion';
+import { triggerHaptic } from '../utils/haptics';
 
 interface OverviewViewProps {
   profile: AthleteProfile;
@@ -45,11 +47,12 @@ interface OverviewViewProps {
   metricLogs: MetricLog[];
   recoveryLogs: RecoveryLog[];
   customGymPlans: CustomGymPlanMap;
+  activeMorphCardId?: string | null;
   onStartGymSession: (phase: PhaseNumber, day: GymDayKey, waveIndex?: number) => void;
   onOpenGymPlan: (phase: PhaseNumber, day?: GymDayKey, waveIndex?: number) => void;
   onOpenCourtHub: () => void;
   onOpenProgress: () => void;
-  onOpenQuickDrawer: (mode: SpatialSheetMode) => void;
+  onOpenQuickDrawer: (mode: SpatialSheetMode, originCardId?: string) => void;
 }
 
 const HERO_RIM_IMG = '/src/assets/images/hero_dunk_rim_1796886837067.jpg';
@@ -64,6 +67,7 @@ export function OverviewView({
   metricLogs,
   recoveryLogs,
   customGymPlans,
+  activeMorphCardId,
   onStartGymSession,
   onOpenGymPlan,
   onOpenCourtHub,
@@ -198,13 +202,22 @@ export function OverviewView({
         </div>
       </section>
 
-      {/* 4-Column Interactive Spatial Telemetry Strip — Zero-Friction Tap to Log */}
+      {/* 4-Column Interactive Spatial Telemetry Strip — Zero-Friction Shared-Element Morph */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Specular Spotlight Card for Primary Goal: Max Touch & Approach Vert */}
         <motion.button
           type="button"
+          layoutId={
+            activeMorphCardId === 'kpi-touch'
+              ? undefined
+              : 'spatial-kpi-morph-kpi-touch'
+          }
           {...TACTILE_CARD_MOTION}
-          onClick={() => onOpenQuickDrawer('metric')}
+          transition={{ layout: SPRING_SHEET, ...TACTILE_CARD_MOTION.transition }}
+          onClick={() => {
+            triggerHaptic('tick');
+            onOpenQuickDrawer('metric', 'kpi-touch');
+          }}
           className="card-spotlight rounded-2xl p-5 text-left text-white space-y-2.5 flex flex-col justify-between group cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2 w-full">
@@ -241,8 +254,17 @@ export function OverviewView({
 
         <motion.button
           type="button"
+          layoutId={
+            activeMorphCardId === 'kpi-squat'
+              ? undefined
+              : 'spatial-kpi-morph-kpi-squat'
+          }
           {...TACTILE_CARD_MOTION}
-          onClick={() => onOpenQuickDrawer('squat')}
+          transition={{ layout: SPRING_SHEET, ...TACTILE_CARD_MOTION.transition }}
+          onClick={() => {
+            triggerHaptic('tick');
+            onOpenQuickDrawer('squat', 'kpi-squat');
+          }}
           className="card-lab card-lab-hover rounded-2xl p-5 text-left space-y-2.5 flex flex-col justify-between group cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2 w-full">
@@ -271,8 +293,17 @@ export function OverviewView({
 
         <motion.button
           type="button"
+          layoutId={
+            activeMorphCardId === 'kpi-weight'
+              ? undefined
+              : 'spatial-kpi-morph-kpi-weight'
+          }
           {...TACTILE_CARD_MOTION}
-          onClick={() => onOpenQuickDrawer('metric')}
+          transition={{ layout: SPRING_SHEET, ...TACTILE_CARD_MOTION.transition }}
+          onClick={() => {
+            triggerHaptic('tick');
+            onOpenQuickDrawer('metric', 'kpi-weight');
+          }}
           className="card-lab card-lab-hover rounded-2xl p-5 text-left space-y-2.5 flex flex-col justify-between group cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2 w-full">
@@ -295,8 +326,17 @@ export function OverviewView({
 
         <motion.button
           type="button"
+          layoutId={
+            activeMorphCardId === 'kpi-recovery'
+              ? undefined
+              : 'spatial-kpi-morph-kpi-recovery'
+          }
           {...TACTILE_CARD_MOTION}
-          onClick={() => onOpenQuickDrawer('recovery')}
+          transition={{ layout: SPRING_SHEET, ...TACTILE_CARD_MOTION.transition }}
+          onClick={() => {
+            triggerHaptic('tick');
+            onOpenQuickDrawer('recovery', 'kpi-recovery');
+          }}
           className="card-lab card-lab-hover rounded-2xl p-5 text-left space-y-2.5 flex flex-col justify-between group cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2 w-full">
