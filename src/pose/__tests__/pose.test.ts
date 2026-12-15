@@ -15,6 +15,7 @@ import { angleFromTriplet, fuseJointAngles } from "../engine/angles";
 import { SEEK_PEAK, SEEK_VALLEY, ValleyCounter } from "../engine/counter";
 import { StreamingSavGol } from "../engine/smoothing";
 import { FormEvaluator, calibrateFormLimits, type FormSpec } from "../engine/form";
+import { formatPoseCopy, getPoseCopy, localizedRuleCue, localizeCalibrationError } from "../ui-copy";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, "fixtures");
@@ -141,6 +142,28 @@ for (const file of files) {
     }
   });
 }
+
+test("pose UI copy: zh/en keys stay in lockstep and role cues follow the active language", () => {
+  const zh = getPoseCopy(true);
+  const en = getPoseCopy(false);
+  assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
+  for (const value of [...Object.values(zh), ...Object.values(en)]) {
+    assert.ok(String(value).trim().length > 0);
+  }
+  assert.equal(zh.lang, "zh");
+  assert.equal(en.lang, "en");
+  assert.equal(zh.speechLang, "zh-CN");
+  assert.equal(en.speechLang, "en-US");
+  assert.equal(formatPoseCopy(en.sourcePersonal, { samples: 4 }), "Personal calibration · 4 samples");
+  const rule = { cue_zh: "收紧核心", cue_en: "Brace your core" };
+  assert.equal(localizedRuleCue(rule, true, en.genericCue), "收紧核心");
+  assert.equal(localizedRuleCue(rule, false, en.genericCue), "Brace your core");
+  assert.equal(localizedRuleCue({ cue_zh: "打厚码" }, false, en.genericCue), "打厚码");
+  assert.equal(localizedRuleCue(undefined, false, en.genericCue), "Watch your form");
+  assert.match(localizeCalibrationError(new Error("need at least 3 reps, got 2"), zh), /至少需要 3 次/);
+  assert.match(localizeCalibrationError(new Error("movement span 20.0° below 25°"), zh), /动作幅度 20\.0°/);
+  assert.equal(localizeCalibrationError(new Error("detection rate 0.80 below 0.9"), en), "detection rate 0.80 below 0.9");
+});
 
 interface FormFrame {
   xs: Array<number | null>;

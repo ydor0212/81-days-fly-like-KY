@@ -9,7 +9,8 @@
 export interface AudioFeedback {
   beep(frequency?: number, durationMs?: number): void;
   milestone(): void;
-  speak(text: string): void;
+  /** `lang` selects the TTS voice locale; the tracker passes the active UI language. */
+  speak(text: string, lang?: string): void;
   close(): void;
 }
 
@@ -58,13 +59,13 @@ export function createAudioFeedback(): AudioFeedback {
       tone(660, 120);
       window.setTimeout(() => tone(990, 160), 130);
     },
-    speak(text: string) {
+    speak(text: string, lang = "zh-CN") {
       try {
         if (typeof window === "undefined" || !window.speechSynthesis) {
           return;
         }
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = "zh-CN";
+        utterance.lang = lang;
         utterance.rate = 1.1;
         window.speechSynthesis.cancel();
         window.speechSynthesis.speak(utterance);

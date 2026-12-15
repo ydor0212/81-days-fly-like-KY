@@ -42,6 +42,8 @@ import { DRILL_CATEGORY_META, classifyGymDrill } from '../utils/workoutAnalytics
 import { RestTimerCard } from './RestTimerCard';
 import { RollingNumber } from './RollingNumber';
 import { mapDrillToExercise } from '../pose/drill-mapper';
+import { triggerHaptic } from '../utils/haptics';
+import { SPRING_TACTILE } from '../utils/spatialMotion';
 
 const PoseTrackerModal = lazy(() => import('./PoseTrackerModal'));
 
@@ -1057,15 +1059,17 @@ export function GymSessionView({
                             <motion.button
                               type="button"
                               whileTap={{ scale: 0.92 }}
-                              onClick={() =>
+                              transition={SPRING_TACTILE}
+                              onClick={() => {
+                                triggerHaptic('tick');
                                 setPoseTarget({
                                   drillId: drill.id,
                                   name: drill.name[profile.language],
                                   target: parseFirstRepNumber(drill.reps),
                                   exerciseId,
-                                })
-                              }
-                              className="inline-flex min-h-[40px] items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-cyan-400/40 text-cyan-300 bg-cyan-400/10 hover:bg-cyan-400/20 transition-colors"
+                                });
+                              }}
+                              className="inline-flex min-h-[44px] items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border border-cyan-400/40 text-cyan-300 bg-cyan-400/10 hover:bg-cyan-400/20 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
                               title={isZh ? '打开 AI 姿态追踪' : 'Open AI pose tracking'}
                             >
                               <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1437,6 +1441,7 @@ export function GymSessionView({
             drillName={poseTarget.name}
             targetReps={poseTarget.target}
             exerciseId={poseTarget.exerciseId}
+            isZh={isZh}
             onComplete={handlePoseComplete}
             onClose={() => setPoseTarget(null)}
           />

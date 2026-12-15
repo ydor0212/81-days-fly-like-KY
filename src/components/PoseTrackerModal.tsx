@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { X, Camera, SwitchCamera, Play, Square } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { X, Camera } from "lucide-react";
 
+import { RollingNumber } from "./RollingNumber";
+import { triggerHaptic } from "../utils/haptics";
+import { SPRING_CARD, SPRING_SHEET, SPRING_TACTILE, SPRING_VIEW } from "../utils/spatialMotion";
 import { MonotonicClock, createPoseEngine, type PoseEngine } from "../pose/pose-landmarker";
 import { drawSkeleton } from "../pose/draw-skeleton";
 import { cameraUnavailableReason, isIOS } from "../pose/platform";
@@ -13,6 +17,13 @@ import { StreamingSavGol } from "../pose/engine/smoothing";
 import { parseThresholds, type ExerciseConfig } from "../pose/engine/thresholds";
 import { applyCalibration, calibrateFromSamples, CalibrationError, parseCalibrationStore, CALIBRATION_STORAGE_KEY, type CalibrationResult } from "../pose/engine/calibration";
 import { FormEvaluator, calibrateFormLimits, FORM_LIMITS_STORAGE_KEY, type FormLimit, type FormSpec } from "../pose/engine/form";
+import {
+  formatPoseCopy,
+  getPoseCopy,
+  localizedRuleCue,
+  localizeCalibrationError,
+  type PoseCopy,
+} from "../pose/ui-copy";
 
 const CONFIGS = parseThresholds(rawThresholds);
 const DEFAULT_EXERCISE = Object.keys(CONFIGS)[0] ?? "squat";
@@ -20,6 +31,53 @@ const CONFIG = CONFIGS.squat ?? CONFIGS[DEFAULT_EXERCISE];
 const FORM_SPEC = CONFIG?.form as FormSpec | undefined;
 const FORM_LIMITS_KEY = FORM_LIMITS_STORAGE_KEY;
 const CALIBRATION_TARGET = 5;
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+interface PoseSheetProps {
+  open: boolean;
+  label: string;
+  onClose: () => void;
+  surfaceRef: RefObject<HTMLDivElement | null>;
+  reducedMotion: boolean;
+  children: ReactNode;
+}
+
+/** Rimline's spatial sheet with a spring entrance, reduced-motion off-switch and dialog semantics. */
+function PoseSheet({ open, label, onClose, surfaceRef, reducedMotion, children }: PoseSheetProps) {
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="pose-sheet-backdrop"
+          className="absolute inset-0 z-30 flex items-end bg-black/55"
+          onClick={onClose}
+          initial={reducedMotion ? false : { opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={reducedMotion ? { duration: 0 } : { duration: 0.18 }}
+        >
+          <motion.div
+            ref={surfaceRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={label}
+            tabIndex={-1}
+            className="spatial-sheet w-full space-y-3 rounded-t-[28px] p-4 focus:outline-none"
+            onClick={(event) => event.stopPropagation()}
+            initial={reducedMotion ? false : { opacity: 0, y: 48 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reducedMotion ? { opacity: 0, y: 0 } : { opacity: 0, y: 48 }}
+            transition={reducedMotion ? { duration: 0 } : SPRING_SHEET}
+          >
+            <div className="mx-auto h-1 w-10 rounded-full bg-white/25" />
+            {children}
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
 
 function makeCounter(cfg: ExerciseConfig): ValleyCounter {
   return new ValleyCounter({
@@ -79,11 +137,11 @@ function computeBiomechanics(
   return { beta, theta };
 }
 
-const PHASE_LABEL: Record<string, string> = {
-  descending: "下蹲离心",
-  parallel: "平行锁定 ✓",
-  rising: "起身向心",
-  gated: "门限拦截",
+const PHASE_COPY_KEY: Record<Exclude<SkeletonPhase, null>, keyof PoseCopy> = {
+  descending: "phaseDescending",
+  parallel: "phaseParallel",
+  rising: "phaseRising",
+  gated: "phaseGated",
 };
 
 interface QualityEvent {
@@ -101,16 +159,29 @@ export interface PoseTrackerModalProps {
   drillName: string;
   targetReps: number;
   exerciseId: ExerciseId | null;
+  /** Rimline's profile language; used for all copy, ARIA labels and TTS. */
+  isZh?: boolean;
   onComplete: (count: number) => void;
   onClose: () => void;
 }
 
 /**
- * Full-screen camera overlay. Round 1 (S2) ships the smoke-test surface: offline model load,
- * GPU→CPU fallback, 33-landmark overlay and an fps/delegate HUD. Rep counting and the
- * GymSessionView write-back are added in S3 on top of the same loop.
+ * Full-screen pose tracker built on Rimline's spatial glass system. The camera/landmark loop is
+ * independent of presentation: copy, motion, haptics and focus handling only wrap the existing
+ * counting, quality and calibration behaviour.
  */
-export default function PoseTrackerModal({ drillName, targetReps, exerciseId, onComplete, onClose }: PoseTrackerModalProps) {
+export default function PoseTrackerModal({
+  drillName,
+  targetReps,
+  exerciseId,
+  isZh = true,
+  onComplete,
+  onClose,
+}: PoseTrackerModalProps) {
+  const copy = getPoseCopy(isZh);
+  const copyRef = useRef(copy);
+  copyRef.current = copy;
+  const prefersReducedMotion = useReducedMotion() === true;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<PoseEngine | null>(null);
@@ -143,6 +214,11 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   const passBadgeTimerRef = useRef<number | null>(null);
   const sheetRef = useRef<Sheet>("none");
   const qualityRef = useRef({ session: {} as Record<string, number>, lastRule: null as string | null, streak: 0, lastSpeakMs: 0 });
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const sheetDialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const sheetReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const [calibration, setCalibration] = useState<CalibrationResult | null>(null);
   const [badge, setBadge] = useState<string>("");
@@ -197,6 +273,11 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     setStatus("idle");
     setFps(0);
   }, [release]);
+
+  const closeModal = useCallback(() => {
+    release();
+    onClose();
+  }, [release, onClose]);
 
   const loop = useCallback(() => {
     const video = videoRef.current;
@@ -319,17 +400,19 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         if (formEval) {
           formEval.push(xs, ys, vis, timestamp, smoothed);
           if (next.reps > before) {
+            const activeCopy = copyRef.current;
             const results = formEval.finishCycle();
             const violated = results.filter((res) => !res.skipped && res.violated);
             violated.sort((a, b) => rulePriority(a.ruleId) - rulePriority(b.ruleId));
             const worst = violated[0];
+            const worstRule = worst ? FORM_SPEC?.rules.find((item) => item.id === worst.ruleId) : undefined;
             setQualityEvents((prev) =>
               [
                 ...prev,
                 {
                   rep: next.reps,
                   ok: !worst,
-                  cue: worst ? (FORM_SPEC?.rules.find((item) => item.id === worst.ruleId)?.cue_zh ?? "注意动作标准") : "",
+                  cue: worst ? localizedRuleCue(worstRule, activeCopy.lang === "zh", activeCopy.genericCue) : "",
                   ruleId: worst ? worst.ruleId : null,
                   value: worst ? worst.value : null,
                   limit: worst ? worst.limit : null,
@@ -338,7 +421,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
             );
             if (worst) {
               const rule = FORM_SPEC?.rules.find((item) => item.id === worst.ruleId);
-              const cue = rule?.cue_zh ?? "注意动作标准";
+              const cue = localizedRuleCue(rule, activeCopy.lang === "zh", activeCopy.genericCue);
               const unit = rule?.metric === "eccentric_ms" ? "ms" : "°";
               setBadge(worst.value !== null ? `${cue} · ${Math.round(worst.value)}${unit}` : cue);
               setPassBadge("");
@@ -352,12 +435,15 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
               quality.lastRule = worst.ruleId;
               setQualitySummary(
                 Object.entries(quality.session)
-                  .map(([id, n]) => `${FORM_SPEC?.rules.find((item) => item.id === id)?.cue_zh ?? id} ×${n}`)
+                  .map(([id, n]) => {
+                    const rule = FORM_SPEC?.rules.find((item) => item.id === id);
+                    return `${localizedRuleCue(rule, activeCopy.lang === "zh", id)} ×${n}`;
+                  })
                   .join(" · "),
               );
               if (quality.streak >= 2 && performance.now() - quality.lastSpeakMs >= 8000) {
                 quality.lastSpeakMs = performance.now();
-                audioRef.current?.speak(cue);
+                audioRef.current?.speak(cue, activeCopy.speechLang);
               }
             } else {
               qualityRef.current.lastRule = null;
@@ -365,7 +451,9 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
               const thighVal = results.find((item) => item.ruleId === "squat_thigh_parallel")?.value ?? null;
               setBadge("");
               setPassBadge(
-                thighVal !== null ? `动作标准 · 深度锁定 β ${Math.round(thighVal)}°` : "动作标准",
+                thighVal !== null
+                  ? formatPoseCopy(activeCopy.passLocked, { value: Math.round(thighVal) })
+                  : activeCopy.passPlain,
               );
               if (passBadgeTimerRef.current !== null) {
                 window.clearTimeout(passBadgeTimerRef.current);
@@ -394,7 +482,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     async (nextFacing: Facing) => {
       setStatus("starting");
       setError("");
-      const unavailable = cameraUnavailableReason();
+      const unavailable = cameraUnavailableReason(copyRef.current.lang === "zh");
       if (unavailable) {
         setStatus("error");
         setError(unavailable);
@@ -506,7 +594,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     cal.evaluator = null;
     try {
       if (cal.cycleMs.length < 3) {
-        throw new CalibrationError("至少完成 4 次标准动作（需要 3 个完整周期）");
+        throw new CalibrationError(copyRef.current.calNeedFour);
       }
       const result = calibrateFromSamples({
         minima: cal.minima,
@@ -525,7 +613,10 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
       }
       if (replay.state.reps !== cal.minima.length) {
         throw new CalibrationError(
-          `校准未通过自洽校验（复现 ${replay.state.reps} 次 ≠ 采样 ${cal.minima.length} 次），已保留原参数`,
+          formatPoseCopy(copyRef.current.calReplayMismatch, {
+            replayed: replay.state.reps,
+            sampled: cal.minima.length,
+          }),
         );
       }
       // Do not persist yet: show the calibration confirmation sheet (R3-B), apply only on confirm.
@@ -534,7 +625,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
       setCalProgress({ active: false, samples: cal.minima.length, message: "" });
       setSheet("calibration");
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = localizeCalibrationError(err, copyRef.current);
       setPendingCalibration(null);
       setCalError(message);
       setCalProgress({ active: false, samples: cal.minima.length, message });
@@ -597,7 +688,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     setQualitySummary("");
     setPendingCalibration(null);
     setSheet("none");
-    setCalProgress({ active: false, samples: calRef.current.minima.length, message: "校准完成，参数已生效" });
+    setCalProgress({ active: false, samples: calRef.current.minima.length, message: copyRef.current.calApplied });
   }, [pendingCalibration]);
 
   const beginCalibration = useCallback(() => {
@@ -667,7 +758,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     setPendingCalibration(null);
     setCalError("");
     setSheet("none");
-    setCalProgress({ active: false, samples: 0, message: "已恢复默认阈值" });
+    setCalProgress({ active: false, samples: 0, message: copyRef.current.calResetDone });
   }, []);
 
   // Camera kill-switch: backgrounding, locking the phone or leaving the page must stop the
@@ -711,6 +802,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
 
   const bump = useCallback(
     (delta: number) => {
+      triggerHaptic("tick");
       setOffset((prev) => {
         const next = Math.max(-999, Math.min(999, prev + delta));
         const total = Math.max(0, Math.min(999, autoCount + next));
@@ -742,18 +834,123 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     setPassBadge("");
   }, []);
 
+  // Dialog focus contract: trap Tab inside the active surface, close the topmost sheet on
+  // Escape, and give focus back to the invoking control when the tracker unmounts.
+  useEffect(() => {
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const focusTimer = window.setTimeout(() => closeButtonRef.current?.focus({ preventScroll: true }), 0);
+    return () => {
+      window.clearTimeout(focusTimer);
+      document.body.style.overflow = previousOverflow;
+      const previous = previousFocusRef.current;
+      if (previous && document.contains(previous)) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
+  const sheetOpen = sheet !== "none";
+  useEffect(() => {
+    if (!sheetOpen) {
+      return;
+    }
+    sheetReturnFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const frame = window.requestAnimationFrame(() => {
+      const root = sheetDialogRef.current;
+      if (!root) {
+        return;
+      }
+      const first = root.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      (first ?? root).focus({ preventScroll: true });
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      const previous = sheetReturnFocusRef.current;
+      const active = document.activeElement;
+      if (
+        previous &&
+        document.contains(previous) &&
+        (active === null || active === document.body || sheetDialogRef.current?.contains(active as Node))
+      ) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [sheetOpen]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (sheet !== "none") {
+          setSheet("none");
+        } else {
+          closeModal();
+        }
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+      const root = sheet !== "none" ? sheetDialogRef.current : dialogRef.current;
+      if (!root) {
+        return;
+      }
+      const focusable = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+        (element) => element.offsetParent !== null || element === document.activeElement,
+      );
+      if (focusable.length === 0) {
+        event.preventDefault();
+        root.focus({ preventScroll: true });
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (active === root || !root.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus({ preventScroll: true });
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus({ preventScroll: true });
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [sheet, closeModal]);
+
   const mirrored = facing === "user";
   const betaLimit = formLimitsRef.current.squat_thigh_parallel ?? 15;
   const thetaLimit = formLimitsRef.current.squat_torso_lean ?? 50;
   const safeBeta = Number.isFinite(beta) ? beta : null;
   const railPct = safeBeta === null ? 0 : Math.max(0, Math.min(100, (safeBeta / 90) * 100));
   const recentEvents = qualityEvents.slice(-8);
-  const sourceLabel = calibration ? `个人校准 · ${calibration.samples} 样本` : "全局默认";
+  const sourceLabel = calibration
+    ? formatPoseCopy(copy.sourcePersonal, { samples: calibration.samples })
+    : copy.sourceGlobal;
   const target = Math.max(1, targetReps);
   const ringPct = Math.max(0, Math.min(1, count / target));
   const canFill = isFillBackAllowed(exerciseId);
   const passedReps = qualityEvents.filter((event) => event.ok).length;
   const latestEvent = selectedRep === null ? null : qualityEvents.find((event) => event.rep === selectedRep) ?? null;
+  const phaseText = phase ? copy[PHASE_COPY_KEY[phase]] : copy.phaseDetecting;
+  const latestEventUnit = latestEvent?.ruleId === "squat_tempo_fast" ? "ms" : "°";
+  const latestEventText = !latestEvent
+    ? ""
+    : latestEvent.ok
+      ? formatPoseCopy(copy.repPassed, { rep: latestEvent.rep })
+      : `#${latestEvent.rep} ${latestEvent.cue}` +
+        (latestEvent.value !== null
+          ? ` · ${formatPoseCopy(copy.measured, { value: Math.round(latestEvent.value), unit: latestEventUnit })}`
+          : "") +
+        (latestEvent.limit !== null
+          ? ` · ${formatPoseCopy(copy.limit, { value: Math.round(latestEvent.limit), unit: latestEventUnit })}`
+          : "");
   const failingByRule = new Map<string, { count: number; cue: string }>();
   for (const event of qualityEvents) {
     if (!event.ok && event.cue && event.ruleId) {
@@ -764,9 +961,23 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   const topAdvice =
     [...failingByRule.entries()]
       .sort((a, b) => rulePriority(a[0]) - rulePriority(b[0]) || b[1].count - a[1].count)[0]?.[1].cue ?? "";
+  const tapScale = prefersReducedMotion ? undefined : { scale: 0.96 };
 
   return (
-    <div className="fixed inset-0 z-[70] flex flex-col bg-black text-white">
+    <motion.div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={copy.title}
+      tabIndex={-1}
+      className="fixed inset-0 z-[70] flex flex-col overflow-hidden bg-black text-white focus:outline-none"
+      initial={prefersReducedMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={prefersReducedMotion ? { duration: 0 } : SPRING_VIEW}
+    >
+      <p className="sr-only" aria-live="polite" aria-atomic="true">
+        {formatPoseCopy(copy.liveRepProgress, { count, target: targetReps })}
+      </p>
       <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)]">
         <div className="liquid-glass-popover pointer-events-auto flex items-center gap-2 rounded-full px-3 py-1.5 text-xs">
           <span className={`h-2 w-2 rounded-full ${status === "running" ? "bg-cyan-300" : "bg-zinc-500"}`} />
@@ -778,13 +989,14 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
             {sourceLabel}
           </span>
           <button
+            ref={closeButtonRef}
             type="button"
             onClick={() => {
-              release();
-              onClose();
+              triggerHaptic("tick");
+              closeModal();
             }}
-            className="liquid-glass-popover flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full"
-            aria-label="关闭追踪"
+            className="liquid-glass-popover flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full active:scale-95"
+            aria-label={copy.closeTracking}
           >
             <X size={18} />
           </button>
@@ -807,27 +1019,62 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
           className="pointer-events-none absolute inset-0 h-full w-full object-contain"
         />
 
-        {badge && (
-          <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full bg-amber-400/90 px-4 py-1.5 text-sm font-semibold text-black">
-            {badge}
-          </div>
-        )}
-        {passBadge && (
-          <div
-            className={`pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 rounded-full bg-emerald-400/90 px-4 py-1.5 text-sm font-semibold text-black ${
-              badge ? "top-28" : "top-16"
-            }`}
-          >
-            {passBadge}
-          </div>
-        )}
+        <div className="pointer-events-none absolute inset-x-0 top-16 z-10 flex justify-center">
+          <AnimatePresence>
+            {badge && (
+              <motion.div
+                key="quality-badge"
+                role="status"
+                aria-live="polite"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: -8, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }}
+                transition={prefersReducedMotion ? { duration: 0 } : SPRING_CARD}
+                className="rounded-full bg-amber-400/90 px-4 py-1.5 text-sm font-semibold text-black"
+              >
+                {badge}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+        <div
+          className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${badge ? "top-28" : "top-16"}`}
+        >
+          <AnimatePresence>
+            {passBadge && (
+              <motion.div
+                key="pass-badge"
+                role="status"
+                aria-live="polite"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: -8, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }}
+                transition={prefersReducedMotion ? { duration: 0 } : SPRING_CARD}
+                className="rounded-full bg-emerald-400/90 px-4 py-1.5 text-sm font-semibold text-black"
+              >
+                {passBadge}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
         {calProgress.active && (
-          <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full bg-cyan-500/85 px-3 py-1 text-xs font-medium text-black">
-            校准中：请做标准动作（已采样 {calProgress.samples}/{CALIBRATION_TARGET} · 至少 4 次）
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 whitespace-nowrap rounded-full bg-cyan-500/85 px-3 py-1 text-xs font-medium text-black"
+          >
+            {formatPoseCopy(copy.calibratingBadge, {
+              samples: calProgress.samples,
+              target: CALIBRATION_TARGET,
+            })}
           </div>
         )}
         {!calProgress.active && calProgress.message && (
-          <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-xs text-cyan-200">
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-3 py-1 text-xs text-cyan-200"
+          >
             {calProgress.message}
           </div>
         )}
@@ -867,18 +1114,15 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                 />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <span
-                  className="text-3xl font-black leading-none tabular-nums"
-                  style={{ fontFamily: "var(--font-display)" }}
-                >
-                  {count}
+                <span aria-hidden="true" className="inline-flex">
+                  <RollingNumber value={count} className="font-display! text-3xl font-black leading-none" />
                 </span>
                 <span className="text-xs text-zinc-300">/ {targetReps}</span>
               </div>
             </div>
             <div className="flex flex-col gap-1">
               <span className="rounded-full bg-black/50 px-2 py-0.5 text-xs text-zinc-100">
-                {phase ? PHASE_LABEL[phase] : "检测中"}
+                {phaseText}
               </span>
               <div className="flex gap-1">
                 {recentEvents.map((event, index) => (
@@ -898,7 +1142,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         {status === "idle" && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/65 px-6 text-center">
             <span className="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-3 py-1 text-xs text-emerald-300">
-              纯端侧实时计算 · 不录制 · 不上传
+              {copy.privacyBadge}
             </span>
             <Camera size={36} className="text-cyan-300" />
             <svg viewBox="0 0 140 92" className="h-20 w-32" aria-hidden="true">
@@ -909,46 +1153,51 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
               <path d="M48 44 L48 68 L62 70" fill="none" stroke="#38BDF8" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
               <path d="M96 28 L112 40" stroke="#94A3B8" strokeWidth="2.5" strokeLinecap="round" />
             </svg>
-            <p className="text-sm text-zinc-200">侧身 45°–90°、距机 2 米、全身入镜</p>
-            <p className="text-xs text-zinc-400">当前阈值来源：{sourceLabel}</p>
+            <p className="text-sm text-zinc-200">{copy.idleGuide}</p>
+            <p className="text-xs text-zinc-400">
+              {formatPoseCopy(copy.activeThresholds, { source: sourceLabel })}
+            </p>
             {isIOS() && (
-              <p className="text-xs text-zinc-400">
-                iPhone 需在 App 内或 https 页面打开；首次会请求“相机”权限，允许后请稍候模型加载。
-              </p>
+              <p className="text-xs text-zinc-400">{copy.iosNote}</p>
             )}
-            <button
+            <motion.button
               type="button"
-              onClick={start}
+              onClick={() => {
+                triggerHaptic("tick");
+                start();
+              }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
+              transition={SPRING_TACTILE}
               className="btn-shimmer mt-2 min-h-[50px] w-full max-w-xs rounded-2xl bg-white px-6 py-3 text-sm font-semibold text-black hover:bg-zinc-200"
             >
-              启动光学追踪
-            </button>
+              {copy.startTracking}
+            </motion.button>
           </div>
         )}
 
         {status === "starting" && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/70 text-sm">
-            正在加载本地模型与相机…
+            {copy.loadingModel}
           </div>
         )}
 
         {status === "error" && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/75 px-6 text-center">
-            <p className="text-sm text-rose-300">无法启动追踪：{error}</p>
+            <p role="alert" className="text-sm text-rose-300">
+              {formatPoseCopy(copy.startFailed, { error })}
+            </p>
             <p className="text-xs leading-tight text-slate-400">
               secure={String(typeof window !== "undefined" && window.isSecureContext)} · media=
               {String(typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia)} ·{" "}
               {typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 48) : ""}
             </p>
-            <p className="text-xs text-slate-400">
-              请确认已在系统设置中允许 Rimline 使用相机，并保证在 https 或 App 内打开。
-            </p>
+            <p className="text-xs text-slate-400">{copy.cameraSettingsHint}</p>
           </div>
         )}
 
         {status !== "running" && status !== "starting" && (
           <p className="pointer-events-none absolute inset-x-0 bottom-3 z-10 px-6 text-center text-xs leading-tight text-slate-500">
-            AI 计数仅作训练辅助，请保持动作标准并量力而行；如有疼痛请立即停止。
+            {copy.disclaimer}
           </p>
         )}
 
@@ -956,285 +1205,369 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
           <div className="absolute inset-x-0 bottom-0 z-20 px-3 pb-[max(env(safe-area-inset-bottom),12px)]">
             <div className="liquid-glass-dock mx-auto flex max-w-md items-center justify-between gap-2 rounded-[26px] px-3 py-2">
               <div className="flex items-center overflow-hidden rounded-full border border-white/15 bg-white/[0.06]">
-                <button
+                <motion.button
                   type="button"
                   onClick={() => bump(-1)}
+                  whileTap={prefersReducedMotion ? undefined : { scale: 0.94 }}
+                  transition={SPRING_TACTILE}
                   className="min-h-[44px] min-w-[44px] px-3 text-lg font-semibold"
                 >
                   −1
-                </button>
+                </motion.button>
                 <span className="h-5 w-px bg-white/15" />
-                <button
+                <motion.button
                   type="button"
                   onClick={() => bump(1)}
+                  whileTap={prefersReducedMotion ? undefined : { scale: 0.94 }}
+                  transition={SPRING_TACTILE}
                   className="min-h-[44px] min-w-[44px] px-3 text-lg font-semibold"
                 >
                   +1
-                </button>
+                </motion.button>
               </div>
-              <button
+              <motion.button
                 type="button"
-                onClick={() => (count > 0 ? setSheet("summary") : stop())}
-                className="btn-shimmer min-h-[44px] flex-1 rounded-2xl bg-white px-3 text-sm font-semibold text-black hover:bg-zinc-200"
+                onClick={() => {
+                  triggerHaptic("tick");
+                  if (count > 0) {
+                    setSheet("summary");
+                  } else {
+                    stop();
+                  }
+                }}
+                whileTap={prefersReducedMotion ? undefined : { scale: 0.96 }}
+                transition={SPRING_TACTILE}
+                className="btn-shimmer min-h-[44px] flex-1 whitespace-nowrap rounded-2xl bg-white px-3 text-sm font-semibold text-black hover:bg-zinc-200"
               >
-                {count > 0 ? "完组回填" : "停止"}
-              </button>
-              <button
+                {count > 0 ? copy.finishSet : copy.stop}
+              </motion.button>
+              <motion.button
                 type="button"
                 disabled={calProgress.active}
-                onClick={beginCalibration}
+                onClick={() => {
+                  triggerHaptic("tick");
+                  beginCalibration();
+                }}
+                whileTap={prefersReducedMotion ? undefined : { scale: 0.95 }}
+                transition={SPRING_TACTILE}
                 className="min-h-[44px] rounded-full border border-cyan-300/40 bg-cyan-400/10 px-3 text-xs font-semibold text-cyan-200 disabled:opacity-40"
               >
-                校准
-              </button>
-              <button
+                {copy.calibrate}
+              </motion.button>
+              <motion.button
                 type="button"
-                onClick={() => setSheet("more")}
-                className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 px-2 text-lg"
-                aria-label="更多"
+                onClick={() => {
+                  triggerHaptic("tick");
+                  setSheet("more");
+                }}
+                whileTap={prefersReducedMotion ? undefined : { scale: 0.94 }}
+                transition={SPRING_TACTILE}
+                className="btn-glass min-h-[44px] min-w-[44px] rounded-full px-2 text-lg"
+                aria-label={copy.more}
               >
                 ⋯
-              </button>
+              </motion.button>
             </div>
           </div>
         )}
       </div>
 
-      {sheet === "more" && (
-        <div className="absolute inset-0 z-30 flex items-end bg-black/55" onClick={() => setSheet("none")}>
-          <div className="spatial-sheet w-full space-y-2 rounded-t-[28px] p-4" onClick={(event) => event.stopPropagation()}>
-            <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-white/25" />
-            <button
-              type="button"
-              onClick={() => {
-                resetCounts();
-                setSheet("none");
-              }}
-              className="min-h-[44px] w-full rounded-2xl bg-white/[0.07] px-4 text-left text-sm"
-            >
-              重置计数
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                switchCamera();
-                setSheet("none");
-              }}
-              className="min-h-[44px] w-full rounded-2xl bg-white/[0.07] px-4 text-left text-sm"
-            >
-              切换镜头（当前：{mirrored ? "前置" : "后置"}）
-            </button>
-            {calibration && (
-              <button
-                type="button"
-                onClick={() => {
-                  resetCalibration();
-                  setSheet("none");
-                }}
-                className="min-h-[44px] w-full rounded-2xl bg-white/[0.07] px-4 text-left text-sm text-amber-200"
-              >
-                恢复全局默认
-              </button>
-            )}
-            <div className="rounded-2xl bg-white/[0.04] p-3 text-xs text-zinc-400">
-              <div>阈值来源：{sourceLabel}</div>
-              <div>
-                计数：minRep {Math.round(configRef.current.counting.min_rep_ms)}ms · prominence{" "}
-                {configRef.current.counting.min_prominence_deg}–{configRef.current.counting.max_prominence_deg}° · 谷底 ≤
-                {configRef.current.counting.valley_max_deg ?? 180}°
-              </div>
-              <div>
-                质量：θ≤{thetaLimit}° · β≤{betaLimit}° · 兜底膝角 115°（锁定全局）
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSheet("none")}
-              className="min-h-[44px] w-full rounded-2xl bg-white/10 px-4 text-sm"
-            >
-              关闭
-            </button>
+      <PoseSheet
+        open={sheet === "more"}
+        label={copy.more}
+        onClose={() => setSheet("none")}
+        surfaceRef={sheetDialogRef}
+        reducedMotion={prefersReducedMotion}
+      >
+        <motion.button
+          type="button"
+          onClick={() => {
+            triggerHaptic("tick");
+            resetCounts();
+            setSheet("none");
+          }}
+          whileTap={tapScale}
+          transition={SPRING_TACTILE}
+          className="btn-glass min-h-[44px] w-full rounded-2xl px-4 text-left text-sm"
+        >
+          {copy.resetCount}
+        </motion.button>
+        <motion.button
+          type="button"
+          onClick={() => {
+            triggerHaptic("tick");
+            switchCamera();
+            setSheet("none");
+          }}
+          whileTap={tapScale}
+          transition={SPRING_TACTILE}
+          className="btn-glass min-h-[44px] w-full rounded-2xl px-4 text-left text-sm"
+        >
+          {formatPoseCopy(copy.switchCamera, { facing: mirrored ? copy.facingFront : copy.facingBack })}
+        </motion.button>
+        {calibration && (
+          <motion.button
+            type="button"
+            onClick={() => {
+              triggerHaptic("tick");
+              resetCalibration();
+              setSheet("none");
+            }}
+            whileTap={tapScale}
+            transition={SPRING_TACTILE}
+            className="min-h-[44px] w-full rounded-2xl bg-white/[0.07] px-4 text-left text-sm text-amber-200"
+          >
+            {copy.restoreDefaults}
+          </motion.button>
+        )}
+        <div className="rounded-2xl bg-white/[0.04] p-3 text-xs text-zinc-400">
+          <div>{formatPoseCopy(copy.thresholdSource, { source: sourceLabel })}</div>
+          <div>
+            {formatPoseCopy(copy.countingSummary, {
+              minRep: Math.round(configRef.current.counting.min_rep_ms),
+              minProminence: configRef.current.counting.min_prominence_deg,
+              maxProminence: configRef.current.counting.max_prominence_deg,
+              valley: configRef.current.counting.valley_max_deg ?? 180,
+            })}
           </div>
+          <div>{formatPoseCopy(copy.formSummary, { theta: thetaLimit, beta: betaLimit })}</div>
         </div>
-      )}
+        <motion.button
+          type="button"
+          onClick={() => {
+            triggerHaptic("tick");
+            setSheet("none");
+          }}
+          whileTap={tapScale}
+          transition={SPRING_TACTILE}
+          className="btn-glass min-h-[44px] w-full rounded-2xl px-4 text-sm"
+        >
+          {copy.close}
+        </motion.button>
+      </PoseSheet>
 
-      {sheet === "calibration" && (
-        <div className="absolute inset-0 z-30 flex items-end bg-black/55" onClick={() => setSheet("none")}>
-          <div className="spatial-sheet w-full space-y-3 rounded-t-[28px] p-4" onClick={(event) => event.stopPropagation()}>
-            <div className="mx-auto h-1 w-10 rounded-full bg-white/25" />
-            <h3 className="text-sm font-semibold">校准自洽确认</h3>
-            {calError ? (
-              <>
-                <p className="text-sm text-rose-300">{calError}</p>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      beginCalibration();
-                      setSheet("none");
-                    }}
-                    className="min-h-[44px] flex-1 rounded-2xl bg-cyan-500/80 px-4 text-sm font-semibold text-black"
-                  >
-                    重新校准
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSheet("none")}
-                    className="min-h-[44px] flex-1 rounded-2xl bg-white/10 px-4 text-sm"
-                  >
-                    保持当前参数
-                  </button>
-                </div>
-              </>
-            ) : pendingCalibration ? (
-              <>
-                <div className="space-y-1 rounded-2xl bg-white/[0.05] p-3 text-xs">
-                  <div className="grid grid-cols-3 gap-1 text-zinc-400">
-                    <span>参数</span><span>全局默认</span><span>个人校准</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    <span>minRepMs</span><span>{CONFIG.counting.min_rep_ms}</span><span>{pendingCalibration.result.minRepMs}</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    <span>P1 躯干前倾</span><span>50°</span><span>{pendingCalibration.limits.squat_torso_lean ? `${pendingCalibration.limits.squat_torso_lean.limit}°` : "未校准"}</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    <span>P2 大腿平行</span><span>15°</span><span>{pendingCalibration.limits.squat_thigh_parallel ? `${pendingCalibration.limits.squat_thigh_parallel.limit}°` : "未校准"}</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    <span>P3 下放节奏</span><span>500 ms</span><span>{pendingCalibration.limits.squat_tempo_fast ? `${pendingCalibration.limits.squat_tempo_fast.limit}ms` : "未校准"}</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    <span>P4 兜底膝角</span><span>115°</span><span>115°（锁定全局）</span>
-                  </div>
-                  <div className="pt-1 text-xs text-zinc-500">
-                    角度下/上限 {pendingCalibration.result.angleDown}° / {pendingCalibration.result.angleUp}° · 样本{" "}
-                    {pendingCalibration.result.samples}
-                  </div>
-                </div>
-                <div className="flex flex-col gap-2">
-                  <button
-                    type="button"
-                    onClick={applyPersonalCalibration}
-                    className="btn-shimmer min-h-[50px] w-full rounded-2xl bg-white px-4 text-sm font-semibold text-black hover:bg-zinc-200"
-                  >
-                    应用并开始追踪
-                  </button>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        beginCalibration();
-                        setSheet("none");
-                      }}
-                      className="min-h-[44px] flex-1 rounded-2xl bg-white/10 px-4 text-sm"
-                    >
-                      重新校准
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPendingCalibration(null);
-                        setSheet("none");
-                      }}
-                      className="min-h-[44px] flex-1 rounded-2xl bg-white/10 px-4 text-sm"
-                    >
-                      保持当前参数
-                    </button>
-                  </div>
-                </div>
-              </>
-            ) : (
-              <p className="text-sm text-zinc-400">暂无校准结果</p>
-            )}
-          </div>
-        </div>
-      )}
-
-      {sheet === "summary" && (
-        <div className="absolute inset-0 z-30 flex items-end bg-black/55" onClick={() => setSheet("none")}>
-          <div className="spatial-sheet w-full space-y-3 rounded-t-[28px] p-4" onClick={(event) => event.stopPropagation()}>
-            <div className="mx-auto h-1 w-10 rounded-full bg-white/25" />
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">完组复盘</h3>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => bump(-1)}
-                  className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 px-3 text-lg font-semibold"
-                >
-                  −1
-                </button>
-                <span
-                  className="text-4xl font-black tabular-nums"
-                  style={{ fontFamily: "var(--font-display)" }}
-                >
-                  {count}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => bump(1)}
-                  className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 px-3 text-lg font-semibold"
-                >
-                  +1
-                </button>
-              </div>
-            </div>
-            <p className="text-xs text-zinc-400">
-              目标 {targetReps} 次 · 姿态达标 {passedReps} / {qualityEvents.length} 次 · 永不阻断回填
+      <PoseSheet
+        open={sheet === "calibration"}
+        label={copy.calibrationTitle}
+        onClose={() => setSheet("none")}
+        surfaceRef={sheetDialogRef}
+        reducedMotion={prefersReducedMotion}
+      >
+        <h3 className="text-sm font-semibold">{copy.calibrationTitle}</h3>
+        {calError ? (
+          <>
+            <p role="alert" className="text-sm text-rose-300">
+              {calError}
             </p>
-            {qualityEvents.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {qualityEvents.map((event) => (
-                  <button
-                    type="button"
-                    key={`${event.rep}-${event.ok ? "ok" : event.ruleId}`}
-                    onClick={() => setSelectedRep(event.rep)}
-                    className={`min-h-[32px] rounded-full px-2.5 py-0.5 text-xs ${
-                      event.ok ? "bg-emerald-400/15 text-emerald-300" : "bg-amber-400/15 text-amber-300"
-                    } ${selectedRep === event.rep ? "ring-1 ring-white/40" : ""}`}
-                  >
-                    #{event.rep} {event.ok ? "✓" : "!"}
-                  </button>
-                ))}
-              </div>
-            )}
-            {latestEvent && (
-              <p className="rounded-2xl bg-white/[0.06] px-3 py-2 text-xs text-zinc-200">
-                {latestEvent.ok
-                  ? `#${latestEvent.rep} 达标（无规则触发）`
-                  : `#${latestEvent.rep} ${latestEvent.cue}${latestEvent.value !== null ? ` · 实测 ${Math.round(latestEvent.value)}${latestEvent.ruleId === "squat_tempo_fast" ? "ms" : "°"}` : ""}${latestEvent.limit !== null ? ` / 限 ${Math.round(latestEvent.limit)}${latestEvent.ruleId === "squat_tempo_fast" ? "ms" : "°"}` : ""}`}
-              </p>
-            )}
-            {topAdvice && (
-              <p className="rounded-2xl bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
-                本组最值得改进：{topAdvice}
-              </p>
-            )}
-            {qualitySummary && <p className="text-xs text-zinc-400">质量提示：{qualitySummary}</p>}
-            <div className="flex flex-col gap-2">
-              <button
+            <div className="flex gap-2">
+              <motion.button
                 type="button"
-                disabled={!canFill || count <= 0}
                 onClick={() => {
-                  onComplete(count);
+                  triggerHaptic("tick");
+                  beginCalibration();
                   setSheet("none");
                 }}
-                className="btn-shimmer min-h-[50px] w-full rounded-2xl bg-white px-4 text-sm font-semibold text-black hover:bg-zinc-200 disabled:bg-white/20 disabled:text-zinc-400 disabled:opacity-100"
+                whileTap={tapScale}
+                transition={SPRING_TACTILE}
+                className="min-h-[44px] flex-1 rounded-2xl bg-cyan-500/80 px-4 text-sm font-semibold text-black"
               >
-                {canFill ? "确认回填 [AI:squat]" : "该动作暂仅提供计数与姿态参考"}
-              </button>
-              <button
+                {copy.recalibrate}
+              </motion.button>
+              <motion.button
                 type="button"
-                onClick={() => setSheet("none")}
-                className="min-h-[44px] w-full rounded-2xl bg-white/10 px-4 text-sm"
+                onClick={() => {
+                  triggerHaptic("tick");
+                  setSheet("none");
+                }}
+                whileTap={tapScale}
+                transition={SPRING_TACTILE}
+                className="btn-glass min-h-[44px] flex-1 rounded-2xl px-4 text-sm"
               >
-                取消
-              </button>
+                {copy.keepCurrent}
+              </motion.button>
             </div>
+          </>
+        ) : pendingCalibration ? (
+          <>
+            <div className="space-y-1 rounded-2xl bg-white/[0.05] p-3 text-xs">
+              <div className="grid grid-cols-3 gap-1 text-zinc-400">
+                <span>{copy.metric}</span><span>{copy.globalDefault}</span><span>{copy.personalCalibration}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                <span>minRepMs</span><span>{CONFIG.counting.min_rep_ms}</span><span>{pendingCalibration.result.minRepMs}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                <span>{copy.metricP1}</span><span>50°</span><span>{pendingCalibration.limits.squat_torso_lean ? `${pendingCalibration.limits.squat_torso_lean.limit}°` : copy.notCalibrated}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                <span>{copy.metricP2}</span><span>15°</span><span>{pendingCalibration.limits.squat_thigh_parallel ? `${pendingCalibration.limits.squat_thigh_parallel.limit}°` : copy.notCalibrated}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                <span>{copy.metricP3}</span><span>500 ms</span><span>{pendingCalibration.limits.squat_tempo_fast ? `${pendingCalibration.limits.squat_tempo_fast.limit}ms` : copy.notCalibrated}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                <span>{copy.metricP4}</span><span>115°</span><span>{copy.lockedGlobal}</span>
+              </div>
+              <div className="pt-1 text-xs text-zinc-500">
+                {formatPoseCopy(copy.angleLimits, {
+                  down: pendingCalibration.result.angleDown,
+                  up: pendingCalibration.result.angleUp,
+                  samples: pendingCalibration.result.samples,
+                })}
+              </div>
+            </div>
+            <div className="flex flex-col gap-2">
+              <motion.button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("success");
+                  applyPersonalCalibration();
+                }}
+                whileTap={tapScale}
+                transition={SPRING_TACTILE}
+                className="btn-shimmer min-h-[50px] w-full rounded-2xl bg-white px-4 text-sm font-semibold text-black hover:bg-zinc-200"
+              >
+                {copy.applyStart}
+              </motion.button>
+              <div className="flex gap-2">
+                <motion.button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("tick");
+                    beginCalibration();
+                    setSheet("none");
+                  }}
+                  whileTap={tapScale}
+                  transition={SPRING_TACTILE}
+                  className="btn-glass min-h-[44px] flex-1 rounded-2xl px-4 text-sm"
+                >
+                  {copy.recalibrate}
+                </motion.button>
+                <motion.button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("tick");
+                    setPendingCalibration(null);
+                    setSheet("none");
+                  }}
+                  whileTap={tapScale}
+                  transition={SPRING_TACTILE}
+                  className="btn-glass min-h-[44px] flex-1 rounded-2xl px-4 text-sm"
+                >
+                  {copy.keepCurrent}
+                </motion.button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <p className="text-sm text-zinc-400">{copy.noCalibration}</p>
+        )}
+      </PoseSheet>
+
+      <PoseSheet
+        open={sheet === "summary"}
+        label={copy.summaryTitle}
+        onClose={() => setSheet("none")}
+        surfaceRef={sheetDialogRef}
+        reducedMotion={prefersReducedMotion}
+      >
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold">{copy.summaryTitle}</h3>
+          <div className="flex items-center gap-3">
+            <motion.button
+              type="button"
+              onClick={() => bump(-1)}
+              whileTap={tapScale}
+              transition={SPRING_TACTILE}
+              className="btn-glass min-h-[44px] min-w-[44px] rounded-full px-3 text-lg font-semibold"
+            >
+              −1
+            </motion.button>
+            <span aria-hidden="true" className="inline-flex">
+              <RollingNumber value={count} className="font-display! text-4xl font-black leading-none" />
+            </span>
+            <motion.button
+              type="button"
+              onClick={() => bump(1)}
+              whileTap={tapScale}
+              transition={SPRING_TACTILE}
+              className="btn-glass min-h-[44px] min-w-[44px] rounded-full px-3 text-lg font-semibold"
+            >
+              +1
+            </motion.button>
           </div>
         </div>
-      )}
-    </div>
+        <p className="text-xs text-zinc-400">
+          {formatPoseCopy(copy.summaryMeta, {
+            target: targetReps,
+            passed: passedReps,
+            total: qualityEvents.length,
+          })}
+        </p>
+        {qualityEvents.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {qualityEvents.map((event) => (
+              <motion.button
+                type="button"
+                key={`${event.rep}-${event.ok ? "ok" : event.ruleId}`}
+                aria-pressed={selectedRep === event.rep}
+                onClick={() => {
+                  triggerHaptic("tick");
+                  setSelectedRep(event.rep);
+                }}
+                whileTap={tapScale}
+                transition={SPRING_TACTILE}
+                className={`min-h-[44px] min-w-[44px] rounded-full px-2.5 py-0.5 text-xs ${
+                  event.ok ? "bg-emerald-400/15 text-emerald-300" : "bg-amber-400/15 text-amber-300"
+                } ${selectedRep === event.rep ? "ring-1 ring-white/40" : ""}`}
+              >
+                #{event.rep} {event.ok ? "✓" : "!"}
+              </motion.button>
+            ))}
+          </div>
+        )}
+        {latestEvent && (
+          <p className="rounded-2xl bg-white/[0.06] px-3 py-2 text-xs text-zinc-200">{latestEventText}</p>
+        )}
+        {topAdvice && (
+          <p className="rounded-2xl bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+            {formatPoseCopy(copy.topAdvice, { advice: topAdvice })}
+          </p>
+        )}
+        {qualitySummary && (
+          <p className="text-xs text-zinc-400">
+            {formatPoseCopy(copy.qualityPrefix, { summary: qualitySummary })}
+          </p>
+        )}
+        <div className="flex flex-col gap-2">
+          <motion.button
+            type="button"
+            disabled={!canFill || count <= 0}
+            onClick={() => {
+              triggerHaptic("success");
+              onComplete(count);
+              setSheet("none");
+            }}
+            whileTap={tapScale}
+            transition={SPRING_TACTILE}
+            className="btn-shimmer min-h-[50px] w-full rounded-2xl bg-white px-4 text-sm font-semibold text-black hover:bg-zinc-200 disabled:bg-white/20 disabled:text-zinc-400 disabled:opacity-100"
+          >
+            {canFill ? copy.confirmFill : copy.fillUnavailable}
+          </motion.button>
+          <motion.button
+            type="button"
+            onClick={() => {
+              triggerHaptic("tick");
+              setSheet("none");
+            }}
+            whileTap={tapScale}
+            transition={SPRING_TACTILE}
+            className="btn-glass min-h-[44px] w-full rounded-2xl px-4 text-sm"
+          >
+            {copy.cancel}
+          </motion.button>
+        </div>
+      </PoseSheet>
+    </motion.div>
   );
 }
