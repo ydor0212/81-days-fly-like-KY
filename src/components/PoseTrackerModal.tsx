@@ -995,7 +995,7 @@ export default function PoseTrackerModal({
               triggerHaptic("tick");
               closeModal();
             }}
-            className="liquid-glass-popover flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full active:scale-95"
+            className="liquid-glass-popover pointer-events-auto flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full active:scale-95"
             aria-label={copy.closeTracking}
           >
             <X size={18} />
