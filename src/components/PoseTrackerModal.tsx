@@ -59,14 +59,18 @@ function computeBiomechanics(
   const shoulder = side === "left" ? 11 : 12;
   let beta = Number.NaN;
   let theta = Number.NaN;
-  if (Number.isFinite(xs[hip]) && Number.isFinite(ys[hip]) && Number.isFinite(xs[knee]) && Number.isFinite(ys[knee])) {
+  if (
+    Number.isFinite(xs[hip]) && Number.isFinite(ys[hip]) && Number.isFinite(xs[knee]) && Number.isFinite(ys[knee]) &&
+    (vis[hip] ?? 0) >= 0.5 && (vis[knee] ?? 0) >= 0.5
+  ) {
     const dx = Math.abs(xs[knee] - xs[hip]) * width;
     const dy = (ys[knee] - ys[hip]) * height;
     beta = (Math.atan2(dy, Math.max(dx, 1e-6)) * 180) / Math.PI;
   }
   if (
     Number.isFinite(xs[shoulder]) && Number.isFinite(ys[shoulder]) &&
-    Number.isFinite(xs[hip]) && Number.isFinite(ys[hip])
+    Number.isFinite(xs[hip]) && Number.isFinite(ys[hip]) &&
+    (vis[shoulder] ?? 0) >= 0.5 && (vis[hip] ?? 0) >= 0.5
   ) {
     const dx = Math.abs(xs[shoulder] - xs[hip]) * width;
     const dy = Math.abs(ys[hip] - ys[shoulder]) * height;
@@ -137,6 +141,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   });
   const badgeTimerRef = useRef<number | null>(null);
   const passBadgeTimerRef = useRef<number | null>(null);
+  const sheetRef = useRef<Sheet>("none");
   const qualityRef = useRef({ session: {} as Record<string, number>, lastRule: null as string | null, streak: 0, lastSpeakMs: 0 });
 
   const [calibration, setCalibration] = useState<CalibrationResult | null>(null);
@@ -153,6 +158,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   const [phase, setPhase] = useState<SkeletonPhase>(null);
   const [sheet, setSheet] = useState<Sheet>("none");
   const [qualityEvents, setQualityEvents] = useState<QualityEvent[]>([]);
+  const [selectedRep, setSelectedRep] = useState<number | null>(null);
   const [pendingCalibration, setPendingCalibration] = useState<{
     result: CalibrationResult;
     applied: ExerciseConfig;
@@ -168,7 +174,6 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   const [autoCount, setAutoCount] = useState(0);
   const [offset, setOffset] = useState(0);
   const [angle, setAngle] = useState<number>(Number.NaN);
-  const [confirming, setConfirming] = useState(false);
   const count = Math.max(0, Math.min(999, autoCount + offset));
 
   const release = useCallback(() => {
@@ -198,6 +203,11 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     const canvas = canvasRef.current;
     const engine = engineRef.current;
     if (!video || !canvas || !engine) {
+      return;
+    }
+    // Freeze inference/counting while a review or calibration sheet is open (R3 review P1-2).
+    if (sheetRef.current === "summary" || sheetRef.current === "calibration") {
+      rafRef.current = requestAnimationFrame(loop);
       return;
     }
     if (video.readyState < 2) {
@@ -253,7 +263,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
             ? "parallel"
             : next.stage === "SEEK_PEAK"
               ? "rising"
-              : Number.isFinite(smoothed) && smoothed <= (cfg.angleDown ?? 120)
+              : Number.isFinite(smoothed) && smoothed > (cfg.counting.valley_max_deg ?? 145)
                 ? "gated"
                 : "descending";
         setBeta(nextBeta);
@@ -331,6 +341,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
               const cue = rule?.cue_zh ?? "注意动作标准";
               const unit = rule?.metric === "eccentric_ms" ? "ms" : "°";
               setBadge(worst.value !== null ? `${cue} · ${Math.round(worst.value)}${unit}` : cue);
+              setPassBadge("");
               if (badgeTimerRef.current !== null) {
                 window.clearTimeout(badgeTimerRef.current);
               }
@@ -352,6 +363,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
               qualityRef.current.lastRule = null;
               qualityRef.current.streak = 0;
               const thighVal = results.find((item) => item.ruleId === "squat_thigh_parallel")?.value ?? null;
+              setBadge("");
               setPassBadge(
                 thighVal !== null ? `动作标准 · 深度锁定 β ${Math.round(thighVal)}°` : "动作标准",
               );
@@ -462,6 +474,10 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   useEffect(() => {
     facingRef.current = facing;
   }, [facing]);
+
+  useEffect(() => {
+    sheetRef.current = sheet;
+  }, [sheet]);
 
   // Restore a personal calibration (count parameters + absolute form limits) on mount.
   useEffect(() => {
@@ -737,10 +753,17 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   const ringPct = Math.max(0, Math.min(1, count / target));
   const canFill = isFillBackAllowed(exerciseId);
   const passedReps = qualityEvents.filter((event) => event.ok).length;
-  const topAdvice = qualityEvents
-    .filter((event) => !event.ok && event.cue)
-    .map((event) => event.cue)
-    .pop();
+  const latestEvent = selectedRep === null ? null : qualityEvents.find((event) => event.rep === selectedRep) ?? null;
+  const failingByRule = new Map<string, { count: number; cue: string }>();
+  for (const event of qualityEvents) {
+    if (!event.ok && event.cue && event.ruleId) {
+      const prev = failingByRule.get(event.ruleId);
+      failingByRule.set(event.ruleId, { count: (prev?.count ?? 0) + 1, cue: event.cue });
+    }
+  }
+  const topAdvice =
+    [...failingByRule.entries()]
+      .sort((a, b) => rulePriority(a[0]) - rulePriority(b[0]) || b[1].count - a[1].count)[0]?.[1].cue ?? "";
 
   return (
     <div className="fixed inset-0 z-[70] flex flex-col bg-black text-white">
@@ -816,10 +839,12 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                 className="absolute inset-x-0 bottom-0 bg-emerald-400/35"
                 style={{ height: `${Math.max(2, Math.min(100, (betaLimit / 90) * 100))}%` }}
               />
-              <div
-                className="absolute left-1/2 h-2 w-2 -translate-x-1/2 rounded-full bg-white shadow"
-                style={{ bottom: `calc(${railPct}% - 4px)` }}
-              />
+              {safeBeta !== null && (
+                <div
+                  className="absolute left-1/2 h-2 w-2 -translate-x-1/2 rounded-full bg-white shadow"
+                  style={{ bottom: `calc(${railPct}% - 4px)` }}
+                />
+              )}
             </div>
             <span className="font-mono text-xs text-zinc-200">β {safeBeta === null ? "--" : Math.round(safeBeta)}°</span>
           </div>
@@ -894,7 +919,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
             <button
               type="button"
               onClick={start}
-              className="btn-shimmer mt-2 min-h-[50px] w-full max-w-xs rounded-2xl px-6 py-3 text-sm font-semibold"
+              className="btn-shimmer mt-2 min-h-[50px] w-full max-w-xs rounded-2xl bg-white px-6 py-3 text-sm font-semibold text-black hover:bg-zinc-200"
             >
               启动光学追踪
             </button>
@@ -950,7 +975,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
               <button
                 type="button"
                 onClick={() => (count > 0 ? setSheet("summary") : stop())}
-                className="btn-shimmer min-h-[44px] flex-1 rounded-2xl px-3 text-sm font-semibold"
+                className="btn-shimmer min-h-[44px] flex-1 rounded-2xl bg-white px-3 text-sm font-semibold text-black hover:bg-zinc-200"
               >
                 {count > 0 ? "完组回填" : "停止"}
               </button>
@@ -1071,13 +1096,13 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                     <span>minRepMs</span><span>{CONFIG.counting.min_rep_ms}</span><span>{pendingCalibration.result.minRepMs}</span>
                   </div>
                   <div className="grid grid-cols-3 gap-1">
-                    <span>P1 躯干前倾</span><span>50°</span><span>{pendingCalibration.limits.squat_torso_lean?.limit ?? "未校准"}</span>
+                    <span>P1 躯干前倾</span><span>50°</span><span>{pendingCalibration.limits.squat_torso_lean ? `${pendingCalibration.limits.squat_torso_lean.limit}°` : "未校准"}</span>
                   </div>
                   <div className="grid grid-cols-3 gap-1">
-                    <span>P2 大腿平行</span><span>15°</span><span>{pendingCalibration.limits.squat_thigh_parallel?.limit ?? "未校准"}</span>
+                    <span>P2 大腿平行</span><span>15°</span><span>{pendingCalibration.limits.squat_thigh_parallel ? `${pendingCalibration.limits.squat_thigh_parallel.limit}°` : "未校准"}</span>
                   </div>
                   <div className="grid grid-cols-3 gap-1">
-                    <span>P3 下放节奏</span><span>500 ms</span><span>{pendingCalibration.limits.squat_tempo_fast?.limit ?? "未校准"}</span>
+                    <span>P3 下放节奏</span><span>500 ms</span><span>{pendingCalibration.limits.squat_tempo_fast ? `${pendingCalibration.limits.squat_tempo_fast.limit}ms` : "未校准"}</span>
                   </div>
                   <div className="grid grid-cols-3 gap-1">
                     <span>P4 兜底膝角</span><span>115°</span><span>115°（锁定全局）</span>
@@ -1091,7 +1116,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                   <button
                     type="button"
                     onClick={applyPersonalCalibration}
-                    className="btn-shimmer min-h-[50px] w-full rounded-2xl px-4 text-sm font-semibold"
+                    className="btn-shimmer min-h-[50px] w-full rounded-2xl bg-white px-4 text-sm font-semibold text-black hover:bg-zinc-200"
                   >
                     应用并开始追踪
                   </button>
@@ -1161,21 +1186,25 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
             {qualityEvents.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {qualityEvents.map((event) => (
-                  <span
+                  <button
+                    type="button"
                     key={`${event.rep}-${event.ok ? "ok" : event.ruleId}`}
-                    title={
-                      event.ok
-                        ? `#${event.rep} 达标`
-                        : `#${event.rep} ${event.cue}${event.value !== null ? `（实测 ${event.value}${event.limit !== null ? ` / 限 ${event.limit}` : ""}）` : ""}`
-                    }
-                    className={`rounded-full px-2 py-0.5 text-xs ${
+                    onClick={() => setSelectedRep(event.rep)}
+                    className={`min-h-[32px] rounded-full px-2.5 py-0.5 text-xs ${
                       event.ok ? "bg-emerald-400/15 text-emerald-300" : "bg-amber-400/15 text-amber-300"
-                    }`}
+                    } ${selectedRep === event.rep ? "ring-1 ring-white/40" : ""}`}
                   >
                     #{event.rep} {event.ok ? "✓" : "!"}
-                  </span>
+                  </button>
                 ))}
               </div>
+            )}
+            {latestEvent && (
+              <p className="rounded-2xl bg-white/[0.06] px-3 py-2 text-xs text-zinc-200">
+                {latestEvent.ok
+                  ? `#${latestEvent.rep} 达标（无规则触发）`
+                  : `#${latestEvent.rep} ${latestEvent.cue}${latestEvent.value !== null ? ` · 实测 ${Math.round(latestEvent.value)}${latestEvent.ruleId === "squat_tempo_fast" ? "ms" : "°"}` : ""}${latestEvent.limit !== null ? ` / 限 ${Math.round(latestEvent.limit)}${latestEvent.ruleId === "squat_tempo_fast" ? "ms" : "°"}` : ""}`}
+              </p>
             )}
             {topAdvice && (
               <p className="rounded-2xl bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
@@ -1191,7 +1220,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
                   onComplete(count);
                   setSheet("none");
                 }}
-                className="btn-shimmer min-h-[50px] w-full rounded-2xl px-4 text-sm font-semibold disabled:opacity-40"
+                className="btn-shimmer min-h-[50px] w-full rounded-2xl bg-white px-4 text-sm font-semibold text-black hover:bg-zinc-200 disabled:bg-white/20 disabled:text-zinc-400 disabled:opacity-100"
               >
                 {canFill ? "确认回填 [AI:squat]" : "该动作暂仅提供计数与姿态参考"}
               </button>

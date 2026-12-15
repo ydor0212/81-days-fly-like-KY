@@ -228,7 +228,7 @@ export function drawSkeleton(
   const theta = options.thetaDeg ?? null;
 
   const thighParallel = beta !== null && Number.isFinite(beta) && beta <= betaLimit;
-  const thighColor = thighParallel ? GREEN : options.phase === "gated" ? AMBER : CYAN;
+  const thighColor = thighParallel ? GREEN : options.phase === "descending" ? AMBER : CYAN;
   if (hip && knee) {
     strokeSegment(context, hip, knee, thighColor, baseWidth * 1.7, glow);
     if (thighParallel) {
@@ -311,10 +311,15 @@ function ctxArc(ctx: CanvasRenderingContext2D, hip: Point, shoulder: Point, high
   const vertical = Math.atan2(-1, 0); // straight up
   const torsoAngle = Math.atan2(shoulder.y - hip.y, shoulder.x - hip.x);
   const r = Math.max(24, Math.hypot(shoulder.x - hip.x, shoulder.y - hip.y) * 0.55);
+  let diff = torsoAngle - vertical;
+  while (diff > Math.PI) {
+    diff -= 2 * Math.PI;
+  }
+  while (diff < -Math.PI) {
+    diff += 2 * Math.PI;
+  }
   ctx.beginPath();
-  const start = Math.min(vertical, torsoAngle);
-  const end = Math.max(vertical, torsoAngle);
-  ctx.arc(hip.x, hip.y, r, start, end);
+  ctx.arc(hip.x, hip.y, r, vertical, vertical + diff, diff < 0);
   ctx.strokeStyle = highlight ? "rgba(251,191,36,0.5)" : "rgba(224,242,254,0.28)";
   ctx.lineWidth = 1.2;
   ctx.stroke();
