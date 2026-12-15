@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { angleFromTriplet, fuseJointAngles } from "../engine/angles";
 import { SEEK_PEAK, SEEK_VALLEY, ValleyCounter } from "../engine/counter";
 import { StreamingSavGol } from "../engine/smoothing";
+import { FormEvaluator, calibrateFormLimits, type FormSpec } from "../engine/form";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, "fixtures");
@@ -25,6 +26,7 @@ interface Counting {
   warmup_ms: number;
   min_prominence_deg: number;
   max_prominence_deg: number;
+  valley_max_deg?: number;
 }
 
 interface Expected {
@@ -69,6 +71,7 @@ function runPipeline(raw: number[], fps: number, counting: Counting) {
     warmupMs: counting.warmup_ms,
     minProminenceDeg: counting.min_prominence_deg,
     maxProminenceDeg: counting.max_prominence_deg,
+    valleyMaxDeg: counting.valley_max_deg ?? 180,
   });
   const smoothed: number[] = [];
   const stages: string[] = [];
@@ -110,7 +113,8 @@ function assertClose(actual: number[], expected: Array<number | null>, tolerance
   }
 }
 
-const files = readdirSync(FIXTURES).filter((name) => name.endsWith(".json"));
+const allFiles = readdirSync(FIXTURES).filter((name) => name.endsWith(".json"));
+const files = allFiles.filter((name) => !name.startsWith("form_"));
 
 test("pose fixtures are present", () => {
   assert.ok(files.length >= 6, `expected at least 6 fixtures, found ${files.length}`);
@@ -134,6 +138,80 @@ for (const file of files) {
       assert.deepEqual(result.stages, payload.expected.stages);
       assert.deepEqual(result.repsTrace, payload.expected.reps_trace);
       assert.equal(result.reps, payload.expected.reps);
+    }
+  });
+}
+
+interface FormFrame {
+  xs: Array<number | null>;
+  ys: Array<number | null>;
+  vis: Array<number | null>;
+  tMs: number;
+  smoothed: number;
+}
+
+interface FormFixture {
+  kind: "form";
+  width: number;
+  height: number;
+  form: FormSpec;
+  limit_overrides?: Record<string, number>;
+  frames: FormFrame[];
+  expected: Array<{
+    ruleId: string;
+    value: number | null;
+    limit: number | null;
+    violated: boolean | null;
+    skipped: boolean;
+  }>;
+}
+
+interface FormLimitsFixture {
+  kind: "form_limits";
+  form: FormSpec;
+  samples: Record<string, number[]>;
+  expected: Record<string, { median: number; mad: number; tol: number; limit: number; samples: number }>;
+}
+
+const formFiles = allFiles.filter((name) => name.startsWith("form_"));
+
+test("form fixtures are present", () => {
+  assert.ok(formFiles.length >= 4, `expected at least 4 form fixtures, found ${formFiles.length}`);
+});
+
+for (const file of formFiles) {
+  const payload = JSON.parse(readFileSync(join(FIXTURES, file), "utf-8")) as FormFixture | FormLimitsFixture;
+  test(`${file}: form parity with the Python reference`, () => {
+    if (payload.kind === "form_limits") {
+      const limits = calibrateFormLimits(payload.form, payload.samples);
+      assert.deepEqual(Object.keys(limits).sort(), Object.keys(payload.expected).sort());
+      for (const key of Object.keys(payload.expected)) {
+        assert.ok(Math.abs(limits[key].limit - payload.expected[key].limit) < 1e-6, `${key}: limit`);
+        assert.ok(Math.abs(limits[key].tol - payload.expected[key].tol) < 1e-6, `${key}: tol`);
+      }
+      return;
+    }
+    const evaluator = new FormEvaluator(payload.form, payload.width, payload.height, 0.5, payload.limit_overrides ?? {});
+    for (const frame of payload.frames) {
+      evaluator.push(frame.xs.map(num), frame.ys.map(num), frame.vis.map(num), frame.tMs, frame.smoothed);
+    }
+    const results = evaluator.finishCycle();
+    assert.deepEqual(results.map((r) => r.ruleId), payload.expected.map((r) => r.ruleId));
+    for (let i = 0; i < results.length; i += 1) {
+      const got = results[i];
+      const want: FormFixture["expected"][number] = payload.expected[i];
+      assert.equal(got.skipped, want.skipped);
+      assert.equal(got.violated, want.violated);
+      if (want.value === null) {
+        assert.equal(got.value, null);
+      } else {
+        assert.ok(Math.abs((got.value as number) - want.value) < 0.06, `${want.ruleId}: value`);
+      }
+      if (want.limit === null) {
+        assert.equal(got.limit, null);
+      } else {
+        assert.ok(Math.abs((got.limit as number) - want.limit) < 1e-6, `${want.ruleId}: limit`);
+      }
     }
   });
 }

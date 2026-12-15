@@ -12,13 +12,13 @@ import { ValleyCounter } from "../pose/engine/counter";
 import { StreamingSavGol } from "../pose/engine/smoothing";
 import { parseThresholds, type ExerciseConfig } from "../pose/engine/thresholds";
 import { applyCalibration, calibrateFromSamples, CalibrationError, parseCalibrationStore, CALIBRATION_STORAGE_KEY, type CalibrationResult } from "../pose/engine/calibration";
-import { FormEvaluator, calibrateFormLimits, type FormSpec } from "../pose/engine/form";
+import { FormEvaluator, calibrateFormLimits, FORM_LIMITS_STORAGE_KEY, type FormSpec } from "../pose/engine/form";
 
 const CONFIGS = parseThresholds(rawThresholds);
 const DEFAULT_EXERCISE = Object.keys(CONFIGS)[0] ?? "squat";
 const CONFIG = CONFIGS.squat ?? CONFIGS[DEFAULT_EXERCISE];
 const FORM_SPEC = CONFIG?.form as FormSpec | undefined;
-const FORM_LIMITS_KEY = "rimline_pose_form_limits_v1";
+const FORM_LIMITS_KEY = FORM_LIMITS_STORAGE_KEY;
 const CALIBRATION_TARGET = 5;
 
 function makeCounter(cfg: ExerciseConfig): ValleyCounter {
@@ -77,7 +77,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     lastRepMs: null as number | null,
     cycleMin: Infinity,
     cycleMax: -Infinity,
-    frames: [] as number[],
+    frames: [] as Array<{ angle: number; tMs: number }>,
     ruleSamples: {} as Record<string, number[]>,
     evaluator: null as FormEvaluator | null,
   });
@@ -182,7 +182,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         // Calibration collection: 3-5 standard reps produce count params AND form baselines.
         const cal = calRef.current;
         if (cal.active) {
-          cal.frames.push(smoothed);
+          cal.frames.push({ angle: smoothed, tMs: timestamp });
           if (smoothed < cal.cycleMin) cal.cycleMin = smoothed;
           if (smoothed > cal.cycleMax) cal.cycleMax = smoothed;
           cal.evaluator?.push(xs, ys, vis, timestamp, smoothed);
@@ -362,8 +362,8 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     cal.active = false;
     cal.evaluator = null;
     try {
-      if (cal.minima.length < 3) {
-        throw new CalibrationError("至少完成 3 次标准动作");
+      if (cal.cycleMs.length < 3) {
+        throw new CalibrationError("至少完成 4 次标准动作（需要 3 个完整周期）");
       }
       const result = calibrateFromSamples({
         minima: cal.minima,
@@ -376,8 +376,9 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
       // Self-consistency gate: replay the recorded curve with the new parameters and require the
       // same repetition count; otherwise reject and keep the previous configuration.
       const replay = makeCounter(applied);
-      for (let i = 0; i < cal.frames.length; i += 1) {
-        replay.update(cal.frames[i], Math.round((i * 1000) / 30));
+      // Replay with the real timestamps recorded during sampling (no synthetic 30 fps clock).
+      for (const frame of cal.frames) {
+        replay.update(frame.angle, frame.tMs);
       }
       if (replay.state.reps !== cal.minima.length) {
         throw new CalibrationError(
@@ -459,6 +460,33 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     setQualitySummary("");
     qualityRef.current = { session: {}, lastRule: null, streak: 0, lastSpeakMs: 0 };
     setCalProgress({ active: true, samples: 0, message: "" });
+  }, []);
+
+  const resetCalibration = useCallback(() => {
+    try {
+      window.localStorage.removeItem(CALIBRATION_STORAGE_KEY);
+      window.localStorage.removeItem(FORM_LIMITS_KEY);
+    } catch {
+      // ignore storage failures
+    }
+    configRef.current = CONFIG;
+    formLimitsRef.current = {};
+    counterRef.current = makeCounter(CONFIG);
+    smootherRef.current = new StreamingSavGol();
+    formEvalRef.current = FORM_SPEC
+      ? new FormEvaluator(
+          FORM_SPEC,
+          videoRef.current?.videoWidth || 640,
+          videoRef.current?.videoHeight || 480,
+          0.5,
+          {},
+        )
+      : null;
+    setCalibration(null);
+    setAutoCount(0);
+    setOffset(0);
+    setQualitySummary("");
+    setCalProgress({ active: false, samples: 0, message: "已恢复默认阈值" });
   }, []);
 
   // Camera kill-switch: backgrounding, locking the phone or leaving the page must stop the
@@ -669,6 +697,16 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         >
           校准
         </button>
+        {calibration && (
+          <button
+            type="button"
+            disabled={calProgress.active}
+            onClick={resetCalibration}
+            className="min-h-[48px] rounded-full bg-white/10 px-4 py-2 text-xs text-slate-200 disabled:opacity-40"
+          >
+            恢复默认
+          </button>
+        )}
       </div>
 
       <div className="px-4 pt-2">

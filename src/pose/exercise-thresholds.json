@@ -4,7 +4,7 @@
   "model_sha256": "4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad",
   "angle_space": "image_2d_aspect",
   "generated_by": "scripts/02_eda_angles.py",
-  "generated_at": "2026-12-14T06:26:53-08:00",
+  "generated_at": "2026-12-14T23:29:02-08:00",
   "defaults": {
     "hysteresis": 8,
     "min_visibility": 0.5,
@@ -83,7 +83,8 @@
             "default_limit": 115,
             "min_tolerance": 15,
             "max_tolerance": 25,
-            "priority": 1,
+            "priority": 4,
+            "personal_baseline": false,
             "cue_zh": "可以再蹲深一点",
             "cue_en": "Try squatting a bit deeper"
           },
@@ -126,7 +127,7 @@
             "default_limit": 50,
             "min_tolerance": 12,
             "max_tolerance": 20,
-            "priority": 2,
+            "priority": 1,
             "cue_zh": "试着挺胸保持躯干更直立",
             "cue_en": "Keep your chest taller"
           },
@@ -227,7 +228,7 @@
   },
   "sync_meta": {
     "source_path": "D:\\yanjiusheng\\environment\\gemini\\cd\\workout-pose-lab\\config\\exercise_thresholds.json",
-    "synced_at": "2026-12-14T14:30:05.457Z",
-    "source_sha256": "c8f96c65f785424ad4d20568d58c1407957de073218267b6515af1d143450012"
+    "synced_at": "2026-12-15T07:30:03.275Z",
+    "source_sha256": "ea7e2fcb888dd517e820a11ae4ebef068fe09f7326b4c1e5d1dbdd5751fd19e0"
   }
 }

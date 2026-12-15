@@ -1,4 +1,4 @@
-// @generated from workout-cool/src/shared/lib/pose/form.ts sha256=031b0ea8b3d47a0770a8a31eecc95c530ada0b70cc0609f4539a49f1e0daaa3c
+// @generated from workout-cool/src/shared/lib/pose/form.ts sha256=faf7942cbcb596eefd7edb0314c3c143afbc085deed72eb874c14b6e7d56ddf2
 /**
  * Deterministic geometry rules for movement quality (round 1, side-view squat).
  * Zero-dependency mirror of `workout-pose-lab/pose_lab/form.py` (Gemini review r01 locked):
@@ -30,6 +30,8 @@ export interface FormRule {
   min_tolerance?: number;
   max_tolerance?: number;
   priority: number;
+  /** Absolute fallback rules (e.g. squat_depth) are excluded from personal baseline overrides. */
+  personal_baseline?: boolean;
   cue_zh: string;
   cue_en?: string;
 }
@@ -61,6 +63,8 @@ export const FRONT_RATIO_MIN = 0.48;
 export const MIN_VALID_FRAME_RATIO = 0.7;
 export const MIN_VIEW_VISIBILITY = 0.5;
 export const MAD_SCALE = 1.5;
+/** Shared localStorage key for personal form limits (Web and App use the same contract). */
+export const FORM_LIMITS_STORAGE_KEY = "pose_form_limits_v1";
 
 export function shoulderTorsoRatio(
   xs: number[],
@@ -302,6 +306,9 @@ export function calibrateFormLimits(
 ): Record<string, FormLimit> {
   const limits: Record<string, FormLimit> = {};
   for (const rule of form.rules) {
+    if (rule.personal_baseline === false) {
+      continue;
+    }
     const values = (samples[rule.id] ?? []).filter((v) => Number.isFinite(v));
     if (values.length < 3) {
       continue;

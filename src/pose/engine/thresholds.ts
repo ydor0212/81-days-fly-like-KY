@@ -1,4 +1,4 @@
-// @generated from workout-cool/src/shared/lib/pose/thresholds.ts sha256=863a319f32f3306cda8dc1d5a583edb53535a96ae33f331f9e746e5d9d9b661c
+// @generated from workout-cool/src/shared/lib/pose/thresholds.ts sha256=2c1f7603fbafa8a0d2ecf304770730283b562fc35f472f371d880d9f79fcf79a
 /**
  * Threshold contract validation — ZERO third-party dependencies.
  *
@@ -150,6 +150,80 @@ function asNumber(value: unknown, where: string): number {
   return value;
 }
 
+const FORM_RULE_KEYS = new Set([
+  "id",
+  "view",
+  "metric",
+  "joints",
+  "segment",
+  "segment_alt",
+  "reference_axis",
+  "aggregate",
+  "direction",
+  "default_limit",
+  "min_tolerance",
+  "max_tolerance",
+  "priority",
+  "cue_zh",
+  "cue_en",
+  "personal_baseline",
+]);
+
+/** Zero-dependency validation of the optional 1.2.0 `form` block (Gemini review r03 P0-2). */
+function validateForm(value: unknown, where: string): Record<string, unknown> {
+  const form = asRecord(value, where);
+  rejectUnknown(form, new Set(["primary_view", "rules"]), where);
+  if (form.primary_view !== "side" && form.primary_view !== "front") {
+    throw new ThresholdConfigError(`${where}: primary_view must be "side" or "front"`);
+  }
+  if (!Array.isArray(form.rules) || form.rules.length === 0) {
+    throw new ThresholdConfigError(`${where}: rules must be a non-empty array`);
+  }
+  const seen = new Set<string>();
+  for (const rawRule of form.rules) {
+    const rule = asRecord(rawRule, `${where}.rules[]`);
+    rejectUnknown(rule, FORM_RULE_KEYS, `${where}.rules[]`);
+    const id = String(rule.id ?? "");
+    if (!id || seen.has(id)) {
+      throw new ThresholdConfigError(`${where}: rule id missing or duplicated "${id}"`);
+    }
+    seen.add(id);
+    if (rule.view !== "side" && rule.view !== "front" && rule.view !== "any") {
+      throw new ThresholdConfigError(`${where}.${id}: invalid view`);
+    }
+    if (rule.metric !== "triplet_angle" && rule.metric !== "segment_vertical_angle" && rule.metric !== "segment_horizontal_angle" && rule.metric !== "eccentric_ms") {
+      throw new ThresholdConfigError(`${where}.${id}: invalid metric`);
+    }
+    if (rule.aggregate !== "cycle_min" && rule.aggregate !== "cycle_max" && rule.aggregate !== "cycle_value") {
+      throw new ThresholdConfigError(`${where}.${id}: invalid aggregate`);
+    }
+    if (rule.direction !== "max_at_most" && rule.direction !== "min_at_least") {
+      throw new ThresholdConfigError(`${where}.${id}: invalid direction`);
+    }
+    if (typeof rule.default_limit !== "number" || !(rule.default_limit >= 0)) {
+      throw new ThresholdConfigError(`${where}.${id}: default_limit must be >= 0`);
+    }
+    if (typeof rule.priority !== "number" || !Number.isInteger(rule.priority) || rule.priority < 1) {
+      throw new ThresholdConfigError(`${where}.${id}: priority must be a positive integer`);
+    }
+    if (typeof rule.cue_zh !== "string") {
+      throw new ThresholdConfigError(`${where}.${id}: cue_zh must be a string`);
+    }
+    if (rule.reference_axis !== undefined && rule.reference_axis !== "up" && rule.reference_axis !== "down" && rule.reference_axis !== "horizontal") {
+      throw new ThresholdConfigError(`${where}.${id}: invalid reference_axis`);
+    }
+    if (rule.personal_baseline !== undefined && typeof rule.personal_baseline !== "boolean") {
+      throw new ThresholdConfigError(`${where}.${id}: personal_baseline must be a boolean`);
+    }
+    const minTol = rule.min_tolerance === undefined ? 0 : asNumber(rule.min_tolerance, `${where}.${id}.min_tolerance`);
+    const maxTol = rule.max_tolerance === undefined ? 0 : asNumber(rule.max_tolerance, `${where}.${id}.max_tolerance`);
+    if (minTol < 0 || maxTol < 0 || (maxTol > 0 && minTol > maxTol)) {
+      throw new ThresholdConfigError(`${where}.${id}: invalid tolerance range`);
+    }
+  }
+  return form;
+}
+
 export function parseThresholds(payload: unknown): Record<string, ExerciseConfig> {
   const root = asRecord(payload, "thresholds");
   rejectUnknown(root, TOP_KEYS, "thresholds");
@@ -261,6 +335,13 @@ export function parseThresholds(payload: unknown): Record<string, ExerciseConfig
     if (!(counting.prominence_frac > 0 && counting.prominence_frac < 1)) {
       throw new ThresholdConfigError(`exercises.${name}: prominence_frac must be in (0,1)`);
     }
+    if (counting.valley_max_deg !== undefined) {
+      const valleyMax = asNumber(counting.valley_max_deg, `exercises.${name}.counting.valley_max_deg`);
+      if (!(valleyMax > 0 && valleyMax <= 180)) {
+        throw new ThresholdConfigError(`exercises.${name}: valley_max_deg must be in (0,180]`);
+      }
+    }
+    const form = raw.form === undefined ? undefined : validateForm(raw.form, `exercises.${name}.form`);
 
     configs[name] = {
       name,
@@ -276,7 +357,7 @@ export function parseThresholds(payload: unknown): Record<string, ExerciseConfig
         raw.max_missing_frames === undefined ? maxMissingFrames : asNumber(raw.max_missing_frames, `exercises.${name}.max_missing_frames`),
       smoothing: defaultSmoothing,
       counting,
-      form: (raw.form as Record<string, unknown> | undefined) ?? undefined,
+      form: form as unknown as Record<string, unknown> | undefined,
     };
   }
   return configs;
