@@ -136,10 +136,12 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     evaluator: null as FormEvaluator | null,
   });
   const badgeTimerRef = useRef<number | null>(null);
+  const passBadgeTimerRef = useRef<number | null>(null);
   const qualityRef = useRef({ session: {} as Record<string, number>, lastRule: null as string | null, streak: 0, lastSpeakMs: 0 });
 
   const [calibration, setCalibration] = useState<CalibrationResult | null>(null);
   const [badge, setBadge] = useState<string>("");
+  const [passBadge, setPassBadge] = useState<string>("");
   const [qualitySummary, setQualitySummary] = useState<string>("");
   const [calProgress, setCalProgress] = useState<{ active: boolean; samples: number; message: string }>({
     active: false,
@@ -327,7 +329,8 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
             if (worst) {
               const rule = FORM_SPEC?.rules.find((item) => item.id === worst.ruleId);
               const cue = rule?.cue_zh ?? "注意动作标准";
-              setBadge(cue);
+              const unit = rule?.metric === "eccentric_ms" ? "ms" : "°";
+              setBadge(worst.value !== null ? `${cue} · ${Math.round(worst.value)}${unit}` : cue);
               if (badgeTimerRef.current !== null) {
                 window.clearTimeout(badgeTimerRef.current);
               }
@@ -348,6 +351,14 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
             } else {
               qualityRef.current.lastRule = null;
               qualityRef.current.streak = 0;
+              const thighVal = results.find((item) => item.ruleId === "squat_thigh_parallel")?.value ?? null;
+              setPassBadge(
+                thighVal !== null ? `动作标准 · 深度锁定 β ${Math.round(thighVal)}°` : "动作标准",
+              );
+              if (passBadgeTimerRef.current !== null) {
+                window.clearTimeout(passBadgeTimerRef.current);
+              }
+              passBadgeTimerRef.current = window.setTimeout(() => setPassBadge(""), 1200);
             }
           }
         }
@@ -416,6 +427,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
           : null;
         qualityRef.current = { session: {}, lastRule: null, streak: 0, lastSpeakMs: 0 };
         setBadge("");
+        setPassBadge("");
         setQualitySummary("");
         setQualityEvents([]);
         setBeta(Number.NaN);
@@ -711,6 +723,7 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     setQualityEvents([]);
     setQualitySummary("");
     setBadge("");
+    setPassBadge("");
   }, []);
 
   const mirrored = facing === "user";
@@ -774,6 +787,15 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         {badge && (
           <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full bg-amber-400/90 px-4 py-1.5 text-sm font-semibold text-black">
             {badge}
+          </div>
+        )}
+        {passBadge && (
+          <div
+            className={`pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 rounded-full bg-emerald-400/90 px-4 py-1.5 text-sm font-semibold text-black ${
+              badge ? "top-28" : "top-16"
+            }`}
+          >
+            {passBadge}
           </div>
         )}
         {calProgress.active && (
@@ -854,6 +876,14 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
               纯端侧实时计算 · 不录制 · 不上传
             </span>
             <Camera size={36} className="text-cyan-300" />
+            <svg viewBox="0 0 140 92" className="h-20 w-32" aria-hidden="true">
+              <line x1="12" y1="44" x2="130" y2="44" stroke="#34D399" strokeWidth="1.5" strokeDasharray="5 4" />
+              <circle cx="100" cy="16" r="7" fill="none" stroke="#E0F2FE" strokeWidth="2" />
+              <path d="M96 26 L86 44" stroke="#E0F2FE" strokeWidth="3" strokeLinecap="round" />
+              <path d="M86 44 L48 44" stroke="#34D399" strokeWidth="3" strokeLinecap="round" />
+              <path d="M48 44 L48 68 L62 70" fill="none" stroke="#38BDF8" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M96 28 L112 40" stroke="#94A3B8" strokeWidth="2.5" strokeLinecap="round" />
+            </svg>
             <p className="text-sm text-zinc-200">侧身 45°–90°、距机 2 米、全身入镜</p>
             <p className="text-xs text-zinc-400">当前阈值来源：{sourceLabel}</p>
             {isIOS() && (
