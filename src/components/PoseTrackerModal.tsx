@@ -12,7 +12,7 @@ import { ValleyCounter } from "../pose/engine/counter";
 import { StreamingSavGol } from "../pose/engine/smoothing";
 import { parseThresholds, type ExerciseConfig } from "../pose/engine/thresholds";
 import { applyCalibration, calibrateFromSamples, CalibrationError, parseCalibrationStore, CALIBRATION_STORAGE_KEY, type CalibrationResult } from "../pose/engine/calibration";
-import { FormEvaluator, calibrateFormLimits, FORM_LIMITS_STORAGE_KEY, type FormSpec } from "../pose/engine/form";
+import { FormEvaluator, calibrateFormLimits, FORM_LIMITS_STORAGE_KEY, type FormLimit, type FormSpec } from "../pose/engine/form";
 
 const CONFIGS = parseThresholds(rawThresholds);
 const DEFAULT_EXERCISE = Object.keys(CONFIGS)[0] ?? "squat";
@@ -41,6 +41,58 @@ function rulePriority(id: string): number {
   return FORM_SPEC?.rules.find((rule) => rule.id === id)?.priority ?? 99;
 }
 
+type SkeletonPhase = "descending" | "parallel" | "rising" | "gated" | null;
+
+/** Near-side thigh horizontal angle β and torso lean θ (same geometry as form.ts). */
+function computeBiomechanics(
+  xs: number[],
+  ys: number[],
+  vis: number[],
+  width: number,
+  height: number,
+): { beta: number; theta: number } {
+  const meanVis = (ids: number[]) =>
+    ids.reduce((sum, id) => sum + (Number.isFinite(vis[id]) ? vis[id] : 0), 0) / ids.length;
+  const side = meanVis([11, 23, 25, 27]) >= meanVis([12, 24, 26, 28]) ? "left" : "right";
+  const hip = side === "left" ? 23 : 24;
+  const knee = side === "left" ? 25 : 26;
+  const shoulder = side === "left" ? 11 : 12;
+  let beta = Number.NaN;
+  let theta = Number.NaN;
+  if (Number.isFinite(xs[hip]) && Number.isFinite(ys[hip]) && Number.isFinite(xs[knee]) && Number.isFinite(ys[knee])) {
+    const dx = Math.abs(xs[knee] - xs[hip]) * width;
+    const dy = (ys[knee] - ys[hip]) * height;
+    beta = (Math.atan2(dy, Math.max(dx, 1e-6)) * 180) / Math.PI;
+  }
+  if (
+    Number.isFinite(xs[shoulder]) && Number.isFinite(ys[shoulder]) &&
+    Number.isFinite(xs[hip]) && Number.isFinite(ys[hip])
+  ) {
+    const dx = Math.abs(xs[shoulder] - xs[hip]) * width;
+    const dy = Math.abs(ys[hip] - ys[shoulder]) * height;
+    theta = (Math.atan2(dx, Math.max(dy, 1e-6)) * 180) / Math.PI;
+  }
+  return { beta, theta };
+}
+
+const PHASE_LABEL: Record<string, string> = {
+  descending: "下蹲离心",
+  parallel: "平行锁定 ✓",
+  rising: "起身向心",
+  gated: "门限拦截",
+};
+
+interface QualityEvent {
+  rep: number;
+  ok: boolean;
+  cue: string;
+  ruleId: string | null;
+  value: number | null;
+  limit: number | null;
+}
+
+type Sheet = "none" | "more" | "calibration" | "summary";
+
 export interface PoseTrackerModalProps {
   drillName: string;
   targetReps: number;
@@ -67,6 +119,8 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   const smootherRef = useRef(new StreamingSavGol());
   const counterRef = useRef<ValleyCounter | null>(null);
   const configRef = useRef<ExerciseConfig>(CONFIG);
+  const facingRef = useRef<Facing>("environment");
+  const delegateRef = useRef<string>("-");
   const formEvalRef = useRef<FormEvaluator | null>(null);
   const formLimitsRef = useRef<Record<string, number>>({});
   const calRef = useRef({
@@ -92,6 +146,17 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     samples: 0,
     message: "",
   });
+  const [beta, setBeta] = useState<number>(Number.NaN);
+  const [theta, setTheta] = useState<number>(Number.NaN);
+  const [phase, setPhase] = useState<SkeletonPhase>(null);
+  const [sheet, setSheet] = useState<Sheet>("none");
+  const [qualityEvents, setQualityEvents] = useState<QualityEvent[]>([]);
+  const [pendingCalibration, setPendingCalibration] = useState<{
+    result: CalibrationResult;
+    applied: ExerciseConfig;
+    limits: Record<string, FormLimit>;
+  } | null>(null);
+  const [calError, setCalError] = useState<string>("");
 
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string>("");
@@ -150,14 +215,12 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
       const timestamp = clockRef.current.next(video.currentTime * 1000);
       const result = engine.landmarker.detectForVideo(video, timestamp);
       const context = canvas.getContext("2d");
-      if (context) {
-        drawSkeleton(context, result.landmarks?.[0], width, height);
-      }
-
-      // Automatic rep counting: landmarks -> joint angles -> fused -> streaming SG -> valley counter.
       const landmarks = result.landmarks?.[0];
       const counter = counterRef.current;
       const cfg = configRef.current;
+      if (context && !landmarks) {
+        drawSkeleton(context, undefined, width, height);
+      }
       if (landmarks && counter && cfg) {
         const xs = landmarks.map((point) => point.x);
         const ys = landmarks.map((point) => point.y);
@@ -178,6 +241,34 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         const next = counter.update(smoothed, timestamp);
         setAutoCount(next.reps);
         setAngle(smoothed);
+
+        // Optical Lab overlays: biomechanics + phase + skeleton with semantic colors / angles.
+        const { beta: nextBeta, theta: nextTheta } = computeBiomechanics(xs, ys, vis, width, height);
+        const betaLimit = formLimitsRef.current.squat_thigh_parallel ?? 15;
+        const thetaLimit = formLimitsRef.current.squat_torso_lean ?? 50;
+        const nextPhase: SkeletonPhase =
+          Number.isFinite(nextBeta) && nextBeta <= betaLimit
+            ? "parallel"
+            : next.stage === "SEEK_PEAK"
+              ? "rising"
+              : Number.isFinite(smoothed) && smoothed <= (cfg.angleDown ?? 120)
+                ? "gated"
+                : "descending";
+        setBeta(nextBeta);
+        setTheta(nextTheta);
+        setPhase(nextPhase);
+        if (context) {
+          drawSkeleton(context, landmarks, width, height, {
+            mirrored: facingRef.current === "user",
+            betaDeg: Number.isFinite(nextBeta) ? nextBeta : null,
+            betaLimit,
+            thetaDeg: Number.isFinite(nextTheta) ? nextTheta : null,
+            thetaLimit,
+            phase: nextPhase,
+            glow: delegateRef.current !== "CPU",
+            showAngles: true,
+          });
+        }
 
         // Calibration collection: 3-5 standard reps produce count params AND form baselines.
         const cal = calRef.current;
@@ -220,6 +311,19 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
             const violated = results.filter((res) => !res.skipped && res.violated);
             violated.sort((a, b) => rulePriority(a.ruleId) - rulePriority(b.ruleId));
             const worst = violated[0];
+            setQualityEvents((prev) =>
+              [
+                ...prev,
+                {
+                  rep: next.reps,
+                  ok: !worst,
+                  cue: worst ? (FORM_SPEC?.rules.find((item) => item.id === worst.ruleId)?.cue_zh ?? "注意动作标准") : "",
+                  ruleId: worst ? worst.ruleId : null,
+                  value: worst ? worst.value : null,
+                  limit: worst ? worst.limit : null,
+                },
+              ].slice(-50),
+            );
             if (worst) {
               const rule = FORM_SPEC?.rules.find((item) => item.id === worst.ruleId);
               const cue = rule?.cue_zh ?? "注意动作标准";
@@ -313,11 +417,18 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         qualityRef.current = { session: {}, lastRule: null, streak: 0, lastSpeakMs: 0 };
         setBadge("");
         setQualitySummary("");
+        setQualityEvents([]);
+        setBeta(Number.NaN);
+        setTheta(Number.NaN);
+        setSheet("none");
+        setPendingCalibration(null);
+        setCalError("");
         setCalProgress({ active: false, samples: 0, message: "" });
         setAutoCount(0);
         setOffset(0);
         setAngle(Number.NaN);
         setDelegate(engine.delegate);
+        delegateRef.current = engine.delegate;
         setStatus("running");
         clockRef.current = new MonotonicClock();
         lastVideoTimeRef.current = -1;
@@ -335,6 +446,10 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
   const start = useCallback(() => startWith(facing), [facing, startWith]);
 
   useEffect(() => release, [release]);
+
+  useEffect(() => {
+    facingRef.current = facing;
+  }, [facing]);
 
   // Restore a personal calibration (count parameters + absolute form limits) on mount.
   useEffect(() => {
@@ -385,8 +500,28 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
           `校准未通过自洽校验（复现 ${replay.state.reps} 次 ≠ 采样 ${cal.minima.length} 次），已保留原参数`,
         );
       }
-      configRef.current = applied;
-      setCalibration(result);
+      // Do not persist yet: show the calibration confirmation sheet (R3-B), apply only on confirm.
+      setPendingCalibration({ result, applied, limits });
+      setCalError("");
+      setCalProgress({ active: false, samples: cal.minima.length, message: "" });
+      setSheet("calibration");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setPendingCalibration(null);
+      setCalError(message);
+      setCalProgress({ active: false, samples: cal.minima.length, message });
+      setSheet("calibration");
+    }
+  }, []);
+
+  const applyPersonalCalibration = useCallback(() => {
+    if (!pendingCalibration) {
+      return;
+    }
+    const { result, applied, limits } = pendingCalibration;
+    configRef.current = applied;
+    setCalibration(result);
+    try {
       window.localStorage.setItem(
         CALIBRATION_STORAGE_KEY,
         JSON.stringify({
@@ -401,36 +536,41 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
           },
         }),
       );
-      const flatLimits: Record<string, number> = {};
-      for (const [key, value] of Object.entries(limits)) {
-        flatLimits[key] = value.limit;
-      }
-      formLimitsRef.current = flatLimits;
-      window.localStorage.setItem(FORM_LIMITS_KEY, JSON.stringify(flatLimits));
-      // Restart counting with the new parameters.
-      counterRef.current = makeCounter(applied);
-      smootherRef.current = new StreamingSavGol();
-      formEvalRef.current = FORM_SPEC
-        ? new FormEvaluator(
-            FORM_SPEC,
-            videoRef.current?.videoWidth || 640,
-            videoRef.current?.videoHeight || 480,
-            0.5,
-            flatLimits,
-          )
-        : null;
-      setAutoCount(0);
-      setOffset(0);
-      setAngle(Number.NaN);
-      setCalProgress({ active: false, samples: cal.minima.length, message: "校准完成，参数已生效" });
-    } catch (err) {
-      setCalProgress({
-        active: false,
-        samples: cal.minima.length,
-        message: err instanceof Error ? err.message : String(err),
-      });
+    } catch {
+      // storage unavailable (private mode): keep in-memory only
     }
-  }, []);
+    const flatLimits: Record<string, number> = {};
+    for (const [key, value] of Object.entries(limits)) {
+      flatLimits[key] = value.limit;
+    }
+    formLimitsRef.current = flatLimits;
+    try {
+      window.localStorage.setItem(FORM_LIMITS_KEY, JSON.stringify(flatLimits));
+    } catch {
+      // ignore
+    }
+    counterRef.current = makeCounter(applied);
+    smootherRef.current = new StreamingSavGol();
+    formEvalRef.current = FORM_SPEC
+      ? new FormEvaluator(
+          FORM_SPEC,
+          videoRef.current?.videoWidth || 640,
+          videoRef.current?.videoHeight || 480,
+          0.5,
+          flatLimits,
+        )
+      : null;
+    setAutoCount(0);
+    setOffset(0);
+    setAngle(Number.NaN);
+    setBeta(Number.NaN);
+    setTheta(Number.NaN);
+    setQualityEvents([]);
+    setQualitySummary("");
+    setPendingCalibration(null);
+    setSheet("none");
+    setCalProgress({ active: false, samples: calRef.current.minima.length, message: "校准完成，参数已生效" });
+  }, [pendingCalibration]);
 
   const beginCalibration = useCallback(() => {
     const video = videoRef.current;
@@ -460,6 +600,13 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     setQualitySummary("");
     qualityRef.current = { session: {}, lastRule: null, streak: 0, lastSpeakMs: 0 };
     setCalProgress({ active: true, samples: 0, message: "" });
+    setQualityEvents([]);
+    setQualitySummary("");
+    setBeta(Number.NaN);
+    setTheta(Number.NaN);
+    setSheet("none");
+    setPendingCalibration(null);
+    setCalError("");
   }, []);
 
   const resetCalibration = useCallback(() => {
@@ -486,6 +633,12 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     setAutoCount(0);
     setOffset(0);
     setQualitySummary("");
+    setQualityEvents([]);
+    setBeta(Number.NaN);
+    setTheta(Number.NaN);
+    setPendingCalibration(null);
+    setCalError("");
+    setSheet("none");
     setCalProgress({ active: false, samples: 0, message: "已恢复默认阈值" });
   }, []);
 
@@ -548,37 +701,65 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
     [autoCount, targetReps],
   );
 
+  const resetCounts = useCallback(() => {
+    counterRef.current?.reset(false);
+    setAutoCount(0);
+    setOffset(0);
+    setAngle(Number.NaN);
+    setBeta(Number.NaN);
+    setTheta(Number.NaN);
+    setQualityEvents([]);
+    setQualitySummary("");
+    setBadge("");
+  }, []);
+
   const mirrored = facing === "user";
-  const mirrorStyle = mirrored ? "scaleX(-1)" : "none";
+  const betaLimit = formLimitsRef.current.squat_thigh_parallel ?? 15;
+  const thetaLimit = formLimitsRef.current.squat_torso_lean ?? 50;
+  const safeBeta = Number.isFinite(beta) ? beta : null;
+  const railPct = safeBeta === null ? 0 : Math.max(0, Math.min(100, (safeBeta / 90) * 100));
+  const recentEvents = qualityEvents.slice(-8);
+  const sourceLabel = calibration ? `个人校准 · ${calibration.samples} 样本` : "全局默认";
+  const target = Math.max(1, targetReps);
+  const ringPct = Math.max(0, Math.min(1, count / target));
+  const canFill = isFillBackAllowed(exerciseId);
+  const passedReps = qualityEvents.filter((event) => event.ok).length;
+  const topAdvice = qualityEvents
+    .filter((event) => !event.ok && event.cue)
+    .map((event) => event.cue)
+    .pop();
 
   return (
     <div className="fixed inset-0 z-[70] flex flex-col bg-black text-white">
-      <div className="flex items-center justify-between px-4 pt-[max(env(safe-area-inset-top),16px)] pb-2">
-        <div className="text-sm font-medium">
-          <span className="text-cyan-300">AI 追踪</span>
-          <span className="mx-2 text-slate-500">|</span>
-          <span>{drillName}</span>
-          <span className="mx-2 text-slate-500">|</span>
-          <span className="text-slate-300">目标 {targetReps} 次</span>
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-3 pt-[max(env(safe-area-inset-top),10px)]">
+        <div className="liquid-glass-popover pointer-events-auto flex items-center gap-2 rounded-full px-3 py-1.5 text-xs">
+          <span className={`h-2 w-2 rounded-full ${status === "running" ? "bg-cyan-300" : "bg-zinc-500"}`} />
+          <span className="font-medium">{drillName}</span>
+          <span className="text-zinc-400">{delegate === "-" ? "…" : `${delegate} · ${fps} FPS`}</span>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            release();
-            onClose();
-          }}
-          className="rounded-full bg-white/10 p-2"
-          aria-label="关闭追踪"
-        >
-          <X size={20} />
-        </button>
+        <div className="flex items-center gap-2">
+          <span className="liquid-glass-popover rounded-full px-2.5 py-1.5 text-[11px] text-zinc-200">
+            {sourceLabel}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              release();
+              onClose();
+            }}
+            className="liquid-glass-popover rounded-full p-2"
+            aria-label="关闭追踪"
+          >
+            <X size={18} />
+          </button>
+        </div>
       </div>
 
       <div className="relative flex-1 overflow-hidden" style={{ touchAction: "none" }}>
         <video
           ref={videoRef}
           className="pointer-events-none absolute inset-0 h-full w-full object-contain"
-          style={{ transform: mirrorStyle }}
+          style={{ transform: mirrored ? "scaleX(-1)" : "none" }}
           playsInline
           muted
           autoPlay
@@ -588,67 +769,120 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
         <canvas
           ref={canvasRef}
           className="pointer-events-none absolute inset-0 h-full w-full object-contain"
-          style={{ transform: mirrorStyle }}
         />
 
-        <div className="absolute left-4 top-3 rounded-lg bg-black/50 px-3 py-1 text-xs">
-          {delegate === "-" ? "模型未加载" : `代理 ${delegate} · ${fps} FPS`}
-        </div>
-
-        <div className="pointer-events-none absolute inset-x-0 bottom-4 text-center">
-          <div className="text-8xl font-black tabular-nums leading-none drop-shadow-lg">{count}</div>
-          <div className="mt-1 text-sm text-slate-300">/ 目标 {targetReps} 次</div>
-          <div className="mt-1 text-xs text-slate-300">
-            {Number.isFinite(angle) ? `角度 ${angle.toFixed(0)}°` : "检测中…"} · 自动计数
-            {offset !== 0 ? ` · 手动修正 ${offset > 0 ? "+" : ""}${offset}` : ""}
-          </div>
-          {qualitySummary && <div className="mt-1 text-[11px] text-amber-300">质量提示：{qualitySummary}</div>}
-          {calibration && <div className="mt-1 text-[11px] text-cyan-300">已校准（个人参数生效）</div>}
-        </div>
-
         {badge && (
-          <div className="absolute left-1/2 top-16 -translate-x-1/2 rounded-full bg-amber-400/90 px-4 py-1 text-sm font-semibold text-black">
+          <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full bg-amber-400/90 px-4 py-1.5 text-sm font-semibold text-black">
             {badge}
           </div>
         )}
         {calProgress.active && (
-          <div className="absolute left-1/2 top-28 -translate-x-1/2 rounded-lg bg-cyan-500/80 px-3 py-1 text-xs font-medium text-black">
-            校准中：请做标准动作（已采样 {calProgress.samples}/{CALIBRATION_TARGET}）
+          <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full bg-cyan-500/85 px-3 py-1 text-xs font-medium text-black">
+            校准中：请做标准动作（已采样 {calProgress.samples}/{CALIBRATION_TARGET} · 至少 4 次）
           </div>
         )}
         {!calProgress.active && calProgress.message && (
-          <div className="absolute left-1/2 top-28 -translate-x-1/2 rounded-lg bg-black/70 px-3 py-1 text-xs text-cyan-200">
+          <div className="pointer-events-none absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-xs text-cyan-200">
             {calProgress.message}
           </div>
         )}
 
+        {status === "running" && (
+          <div className="pointer-events-none absolute right-3 top-1/2 z-10 flex -translate-y-1/2 flex-col items-center gap-1">
+            <div className="relative h-44 w-3 overflow-hidden rounded-full border border-white/20 bg-black/40">
+              <div
+                className="absolute inset-x-0 bottom-0 bg-emerald-400/35"
+                style={{ height: `${Math.max(2, Math.min(100, (betaLimit / 90) * 100))}%` }}
+              />
+              <div
+                className="absolute left-1/2 h-2 w-2 -translate-x-1/2 rounded-full bg-white shadow"
+                style={{ bottom: `calc(${railPct}% - 4px)` }}
+              />
+            </div>
+            <span className="font-mono text-[11px] text-zinc-200">β {safeBeta === null ? "--" : Math.round(safeBeta)}°</span>
+          </div>
+        )}
+
+        {status === "running" && (
+          <div className="absolute bottom-24 left-3 z-10 flex items-end gap-2">
+            <div className="relative h-24 w-24">
+              <svg viewBox="0 0 96 96" className="h-24 w-24 -rotate-90">
+                <circle cx="48" cy="48" r="42" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="6" />
+                <circle
+                  cx="48"
+                  cy="48"
+                  r="42"
+                  fill="none"
+                  stroke={count >= target ? "#34D399" : "#38BDF8"}
+                  strokeWidth="6"
+                  strokeLinecap="round"
+                  strokeDasharray={`${ringPct * 264} 264`}
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span
+                  className="text-3xl font-black leading-none tabular-nums"
+                  style={{ fontFamily: "var(--font-display)" }}
+                >
+                  {count}
+                </span>
+                <span className="text-[10px] text-zinc-300">/ {targetReps}</span>
+              </div>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="rounded-full bg-black/50 px-2 py-0.5 text-[11px] text-zinc-100">
+                {phase ? PHASE_LABEL[phase] : "检测中"}
+              </span>
+              <div className="flex gap-1">
+                {recentEvents.map((event, index) => (
+                  <span
+                    key={index}
+                    className={`h-1.5 w-1.5 rounded-full ${event.ok ? "bg-emerald-400" : "bg-amber-400"}`}
+                  />
+                ))}
+              </div>
+              <span className="font-mono text-[10px] text-zinc-400">
+                θ {Number.isFinite(theta) ? Math.round(theta) : "--"}°
+              </span>
+            </div>
+          </div>
+        )}
+
         {status === "idle" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/60 px-6 text-center">
-            <Camera size={40} className="text-cyan-300" />
-            <p className="text-sm text-slate-300">点击开始后将请求相机权限</p>
-            <p className="text-xs text-slate-400">
-              画面仅在本机内存实时计算，不录制、不保存、不上传任何服务器。
-            </p>
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/65 px-6 text-center">
+            <span className="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-3 py-1 text-[11px] text-emerald-300">
+              纯端侧实时计算 · 不录制 · 不上传
+            </span>
+            <Camera size={36} className="text-cyan-300" />
+            <p className="text-sm text-zinc-200">侧身 45°–90°、距机 2 米、全身入镜</p>
+            <p className="text-xs text-zinc-400">当前阈值来源：{sourceLabel}</p>
             {isIOS() && (
-              <p className="text-xs text-slate-400">
-                iPhone 需在 App 内或 https 页面打开；Safari 首次会请求“相机”权限，允许后请稍候模型加载。
+              <p className="text-xs text-zinc-400">
+                iPhone 需在 App 内或 https 页面打开；首次会请求“相机”权限，允许后请稍候模型加载。
               </p>
             )}
+            <button
+              type="button"
+              onClick={start}
+              className="btn-shimmer mt-2 min-h-[50px] w-full max-w-xs rounded-2xl px-6 py-3 text-sm font-semibold"
+            >
+              启动光学追踪
+            </button>
           </div>
         )}
 
         {status === "starting" && (
-          <div className="absolute inset-0 flex items-center justify-center bg-black/60 text-sm">
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/70 text-sm">
             正在加载本地模型与相机…
           </div>
         )}
 
         {status === "error" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 px-6 text-center">
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/75 px-6 text-center">
             <p className="text-sm text-rose-300">无法启动追踪：{error}</p>
             <p className="text-[11px] leading-tight text-slate-400">
               secure={String(typeof window !== "undefined" && window.isSecureContext)} · media=
-              {String(typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia)} · 
+              {String(typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia)} ·{" "}
               {typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 48) : ""}
             </p>
             <p className="text-xs text-slate-400">
@@ -656,121 +890,292 @@ export default function PoseTrackerModal({ drillName, targetReps, exerciseId, on
             </p>
           </div>
         )}
-      </div>
 
-      <p className="px-6 pb-1 text-center text-[11px] leading-tight text-slate-500">
-        AI 计数仅作训练辅助，请保持动作标准并量力而行；如有疼痛请立即停止。
-      </p>
+        {status !== "running" && status !== "starting" && (
+          <p className="pointer-events-none absolute inset-x-0 bottom-3 z-10 px-6 text-center text-[11px] leading-tight text-slate-500">
+            AI 计数仅作训练辅助，请保持动作标准并量力而行；如有疼痛请立即停止。
+          </p>
+        )}
 
-      <div className="flex items-center justify-center gap-3 px-4 pt-2">
-        <button
-          type="button"
-          onClick={() => bump(-1)}
-          className="min-h-[48px] rounded-full bg-white/10 px-6 py-2 text-lg font-semibold"
-        >
-          −1
-        </button>
-        <button
-          type="button"
-          onClick={() => bump(1)}
-          className="min-h-[48px] rounded-full bg-white/10 px-6 py-2 text-lg font-semibold"
-        >
-          +1
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            counterRef.current?.reset(false);
-            setAutoCount(0);
-            setOffset(0);
-            setAngle(Number.NaN);
-          }}
-          className="min-h-[48px] rounded-full bg-white/10 px-5 py-2 text-sm"
-        >
-          重置
-        </button>
-        <button
-          type="button"
-          disabled={status !== "running" || calProgress.active}
-          onClick={beginCalibration}
-          className="min-h-[48px] rounded-full bg-cyan-500/80 px-5 py-2 text-sm font-semibold text-black disabled:bg-white/10 disabled:text-slate-400"
-        >
-          校准
-        </button>
-        {calibration && (
-          <button
-            type="button"
-            disabled={calProgress.active}
-            onClick={resetCalibration}
-            className="min-h-[48px] rounded-full bg-white/10 px-4 py-2 text-xs text-slate-200 disabled:opacity-40"
-          >
-            恢复默认
-          </button>
+        {status === "running" && (
+          <div className="absolute inset-x-0 bottom-0 z-20 px-3 pb-[max(env(safe-area-inset-bottom),12px)]">
+            <div className="liquid-glass-dock mx-auto flex max-w-md items-center justify-between gap-2 rounded-[26px] px-3 py-2">
+              <div className="flex items-center overflow-hidden rounded-full border border-white/15 bg-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => bump(-1)}
+                  className="min-h-[44px] min-w-[44px] px-3 text-lg font-semibold"
+                >
+                  −1
+                </button>
+                <span className="h-5 w-px bg-white/15" />
+                <button
+                  type="button"
+                  onClick={() => bump(1)}
+                  className="min-h-[44px] min-w-[44px] px-3 text-lg font-semibold"
+                >
+                  +1
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => (count > 0 ? setSheet("summary") : stop())}
+                className="btn-shimmer min-h-[44px] flex-1 rounded-2xl px-3 text-sm font-semibold"
+              >
+                {count > 0 ? "完组回填" : "停止"}
+              </button>
+              <button
+                type="button"
+                disabled={calProgress.active}
+                onClick={beginCalibration}
+                className="min-h-[44px] rounded-full border border-cyan-300/40 bg-cyan-400/10 px-3 text-xs font-semibold text-cyan-200 disabled:opacity-40"
+              >
+                校准
+              </button>
+              <button
+                type="button"
+                onClick={() => setSheet("more")}
+                className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 px-2 text-lg"
+                aria-label="更多"
+              >
+                ⋯
+              </button>
+            </div>
+          </div>
         )}
       </div>
 
-      <div className="px-4 pt-2">
-        {confirming ? (
-          <div className="flex items-center justify-center gap-3">
-            <span className="text-sm text-slate-300">
-              回填 {count} / {targetReps} 次？
-            </span>
+      {sheet === "more" && (
+        <div className="absolute inset-0 z-30 flex items-end bg-black/55" onClick={() => setSheet("none")}>
+          <div className="spatial-sheet w-full space-y-2 rounded-t-[28px] p-4" onClick={(event) => event.stopPropagation()}>
+            <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-white/25" />
             <button
               type="button"
               onClick={() => {
-                onComplete(count);
-                setConfirming(false);
+                resetCounts();
+                setSheet("none");
               }}
-              className="min-h-[44px] rounded-full bg-emerald-500 px-5 py-2 text-sm font-semibold text-black"
+              className="min-h-[44px] w-full rounded-2xl bg-white/[0.07] px-4 text-left text-sm"
             >
-              确认回填
+              重置计数
             </button>
             <button
               type="button"
-              onClick={() => setConfirming(false)}
-              className="min-h-[44px] rounded-full bg-white/10 px-5 py-2 text-sm"
+              onClick={() => {
+                switchCamera();
+                setSheet("none");
+              }}
+              className="min-h-[44px] w-full rounded-2xl bg-white/[0.07] px-4 text-left text-sm"
             >
-              取消
+              切换镜头（当前：{mirrored ? "前置" : "后置"}）
+            </button>
+            {calibration && (
+              <button
+                type="button"
+                onClick={() => {
+                  resetCalibration();
+                  setSheet("none");
+                }}
+                className="min-h-[44px] w-full rounded-2xl bg-white/[0.07] px-4 text-left text-sm text-amber-200"
+              >
+                恢复全局默认
+              </button>
+            )}
+            <div className="rounded-2xl bg-white/[0.04] p-3 text-[11px] text-zinc-400">
+              <div>阈值来源：{sourceLabel}</div>
+              <div>
+                计数：minRep {Math.round(configRef.current.counting.min_rep_ms)}ms · prominence{" "}
+                {configRef.current.counting.min_prominence_deg}–{configRef.current.counting.max_prominence_deg}° · 谷底 ≤
+                {configRef.current.counting.valley_max_deg ?? 180}°
+              </div>
+              <div>
+                质量：θ≤{thetaLimit}° · β≤{betaLimit}° · 兜底膝角 115°（锁定全局）
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSheet("none")}
+              className="min-h-[44px] w-full rounded-2xl bg-white/10 px-4 text-sm"
+            >
+              关闭
             </button>
           </div>
-        ) : (
-          <button
-            type="button"
-            disabled={!isFillBackAllowed(exerciseId) || count <= 0}
-            onClick={() => setConfirming(true)}
-            className="w-full min-h-[48px] rounded-lg bg-emerald-500 px-4 py-3 text-sm font-semibold text-black disabled:bg-slate-700 disabled:text-slate-400"
-          >
-            {isFillBackAllowed(exerciseId) ? "完成本组并回填" : "该动作暂不支持回填"}
-          </button>
-        )}
-      </div>
+        </div>
+      )}
 
-      <div className="flex items-center justify-center gap-4 px-4 pt-2 pb-[max(env(safe-area-inset-bottom),20px)]">
-        {status !== "running" ? (
-          <button
-            type="button"
-            onClick={start}
-            className="flex min-h-[48px] items-center gap-2 rounded-full bg-cyan-500 px-6 py-3 font-semibold text-black"
-          >
-            <Play size={18} /> 开始
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={stop}
-            className="flex min-h-[48px] items-center gap-2 rounded-full bg-rose-500 px-6 py-3 font-semibold text-white"
-          >
-            <Square size={18} /> 停止
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={switchCamera}
-          className="flex min-h-[48px] items-center gap-2 rounded-full bg-white/10 px-5 py-3 text-sm"
-        >
-          <SwitchCamera size={18} /> {mirrored ? "前置" : "后置"}
-        </button>
-      </div>
+      {sheet === "calibration" && (
+        <div className="absolute inset-0 z-30 flex items-end bg-black/55" onClick={() => setSheet("none")}>
+          <div className="spatial-sheet w-full space-y-3 rounded-t-[28px] p-4" onClick={(event) => event.stopPropagation()}>
+            <div className="mx-auto h-1 w-10 rounded-full bg-white/25" />
+            <h3 className="text-sm font-semibold">校准自洽确认</h3>
+            {calError ? (
+              <>
+                <p className="text-sm text-rose-300">{calError}</p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      beginCalibration();
+                      setSheet("none");
+                    }}
+                    className="min-h-[44px] flex-1 rounded-2xl bg-cyan-500/80 px-4 text-sm font-semibold text-black"
+                  >
+                    重新校准
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSheet("none")}
+                    className="min-h-[44px] flex-1 rounded-2xl bg-white/10 px-4 text-sm"
+                  >
+                    保持当前参数
+                  </button>
+                </div>
+              </>
+            ) : pendingCalibration ? (
+              <>
+                <div className="space-y-1 rounded-2xl bg-white/[0.05] p-3 text-xs">
+                  <div className="grid grid-cols-3 gap-1 text-zinc-400">
+                    <span>参数</span><span>全局默认</span><span>个人校准</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <span>minRepMs</span><span>{CONFIG.counting.min_rep_ms}</span><span>{pendingCalibration.result.minRepMs}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <span>P1 躯干前倾</span><span>50°</span><span>{pendingCalibration.limits.squat_torso_lean?.limit ?? "未校准"}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <span>P2 大腿平行</span><span>15°</span><span>{pendingCalibration.limits.squat_thigh_parallel?.limit ?? "未校准"}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <span>P3 下放节奏</span><span>500 ms</span><span>{pendingCalibration.limits.squat_tempo_fast?.limit ?? "未校准"}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <span>P4 兜底膝角</span><span>115°</span><span>115°（锁定全局）</span>
+                  </div>
+                  <div className="pt-1 text-[11px] text-zinc-500">
+                    角度下/上限 {pendingCalibration.result.angleDown}° / {pendingCalibration.result.angleUp}° · 样本{" "}
+                    {pendingCalibration.result.samples}
+                  </div>
+                </div>
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={applyPersonalCalibration}
+                    className="btn-shimmer min-h-[50px] w-full rounded-2xl px-4 text-sm font-semibold"
+                  >
+                    应用并开始追踪
+                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        beginCalibration();
+                        setSheet("none");
+                      }}
+                      className="min-h-[44px] flex-1 rounded-2xl bg-white/10 px-4 text-sm"
+                    >
+                      重新校准
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingCalibration(null);
+                        setSheet("none");
+                      }}
+                      className="min-h-[44px] flex-1 rounded-2xl bg-white/10 px-4 text-sm"
+                    >
+                      保持当前参数
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <p className="text-sm text-zinc-400">暂无校准结果</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {sheet === "summary" && (
+        <div className="absolute inset-0 z-30 flex items-end bg-black/55" onClick={() => setSheet("none")}>
+          <div className="spatial-sheet w-full space-y-3 rounded-t-[28px] p-4" onClick={(event) => event.stopPropagation()}>
+            <div className="mx-auto h-1 w-10 rounded-full bg-white/25" />
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">完组复盘</h3>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => bump(-1)}
+                  className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 px-3 text-lg font-semibold"
+                >
+                  −1
+                </button>
+                <span
+                  className="text-4xl font-black tabular-nums"
+                  style={{ fontFamily: "var(--font-display)" }}
+                >
+                  {count}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => bump(1)}
+                  className="min-h-[44px] min-w-[44px] rounded-full bg-white/10 px-3 text-lg font-semibold"
+                >
+                  +1
+                </button>
+              </div>
+            </div>
+            <p className="text-xs text-zinc-400">
+              目标 {targetReps} 次 · 姿态达标 {passedReps} / {qualityEvents.length} 次 · 永不阻断回填
+            </p>
+            {qualityEvents.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {qualityEvents.map((event) => (
+                  <span
+                    key={`${event.rep}-${event.ok ? "ok" : event.ruleId}`}
+                    title={
+                      event.ok
+                        ? `#${event.rep} 达标`
+                        : `#${event.rep} ${event.cue}${event.value !== null ? `（实测 ${event.value}${event.limit !== null ? ` / 限 ${event.limit}` : ""}）` : ""}`
+                    }
+                    className={`rounded-full px-2 py-0.5 text-[11px] ${
+                      event.ok ? "bg-emerald-400/15 text-emerald-300" : "bg-amber-400/15 text-amber-300"
+                    }`}
+                  >
+                    #{event.rep} {event.ok ? "✓" : "!"}
+                  </span>
+                ))}
+              </div>
+            )}
+            {topAdvice && (
+              <p className="rounded-2xl bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+                本组最值得改进：{topAdvice}
+              </p>
+            )}
+            {qualitySummary && <p className="text-[11px] text-zinc-400">质量提示：{qualitySummary}</p>}
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={!canFill || count <= 0}
+                onClick={() => {
+                  onComplete(count);
+                  setSheet("none");
+                }}
+                className="btn-shimmer min-h-[50px] w-full rounded-2xl px-4 text-sm font-semibold disabled:opacity-40"
+              >
+                {canFill ? "确认回填 [AI:squat]" : "该动作暂仅提供计数与姿态参考"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSheet("none")}
+                className="min-h-[44px] w-full rounded-2xl bg-white/10 px-4 text-sm"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
